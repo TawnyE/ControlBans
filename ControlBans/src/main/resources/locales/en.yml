@@ -1,11 +1,18 @@
 # ControlBans English Locale
 # Placeholders: <player>, <staff>, <reason>, <duration>, <id>, <server>, <usage>, <count>, <error>, <page>, <maxpage>, <alts>, <ips>
 # You can use MiniMessage formatting: https://docs.adventure.kyori.net/minimessage/format.html
+#
+# locale-version is managed by the plugin — it records which bundled locale was
+# last applied to THIS file. When a new plugin release ships changed wording,
+# the plugin replaces the messages you did not edit and keeps the ones you
+# changed yourself (the kept keys are listed in the server log). Do not edit
+# the number by hand.
+locale-version: 5
 
 prefix: "<gradient:#7FD8FF:#4FA8FF>ᴄᴏɴᴛʀᴏʟʙᴀɴꜱ</gradient> <#5E7A8C>❄"
 
 errors:
-  no-permission: "<#FF6B6B>✘ <#FF8E8E>You don't have permission to use this command."
+  no-permission: "<#FF6B6B>✘ <#FF8E8E>You do not have permission to use this command."
   player-not-found: "<#FF6B6B>✘ <#FF8E8E>Player '<white><player><#FF8E8E>' not found."
   player-not-found-typo: "<#FF6B6B>✘ <#FF8E8E>Could not find player '<white><player><#FF8E8E>'. This might be a typo."
   floodgate-cache-error: "<#FF6B6B>✘ <#FF8E8E>Bedrock player '<white><player><#FF8E8E>' not found in cache."
@@ -18,6 +25,7 @@ errors:
   invalid-duration: "<#FF6B6B>✘ <#FF8E8E>Invalid duration format. Use: <white>1d2h3m4s"
   invalid-arguments: "<#FF6B6B>✘ <#FF8E8E>Invalid arguments. Usage: <white><usage>"
   database-error: "<#FF6B6B>✘ <#FF8E8E>A database error occurred. Check console for details."
+  reload-failed: "<#FF6B6B>✘ <#FF8E8E>Reload failed: <white><error>"
   import-failed: "<#FF6B6B>✘ <#FF8E8E>Import failed: <white><error>"
   cannot-punish-self: "<#FF6B6B>✘ <#FF8E8E>You cannot punish yourself."
   cannot-punish-exempt: "<#FF6B6B>✘ <#FF8E8E>This player is exempt from punishments."
@@ -77,6 +85,9 @@ escalation:
   applied: "<#7FFF7F>✔ <#AAFFAA>Applied preset <white><preset><#AAFFAA> to <white><player><#AAFFAA> (<white><count><#AAFFAA> action(s))."
   applied-actions: "<#B0B0B0>Applied: <gray><actions>"
   error: "<#FF6B6B>✘ <#FF8E8E>Error applying preset: <white><error>"
+  # Plain text on purpose: this message is inserted into "error" as a literal,
+  # so it must not contain any markup.
+  no-permission-tier: "You do not have permission to apply this tier."
 
 actionbar:
   voice-muted: "<gradient:#FF4444:#FF6666><bold>🔇 VOICE CHAT MUTED</bold></gradient>"
@@ -509,23 +520,74 @@ gui:
         name: "<#80DEEA>Freeze"
         lore:
           - "<#B0B0B0>Freeze player for inspection."
-    punish-dialog:
-      category-title: "<red>⛏ Punish · <player></red>"
-      category-body: "<gray>Select a category. Options outside your rank or duration limit are disabled.</gray>"
-      category-text: "✎ In-game chat"
-      category-text-tooltip: "<gray>Punish text chat offenses.</gray>"
-      category-voice: "☎ Voice chat"
-      category-voice-tooltip: "<gray>Punish voice chat offenses.</gray>"
-      category-both: "⚔ Chat & Voice"
-      category-both-tooltip: "<gray>Apply every action of the preset (text + voice).</gray>"
-      preset-title: "<red>⚖ <category> · <player></red>"
-      preset-body: "<gray>Select an offense. Everything in the preset is applied at once. Add notes below.</gray>"
-      preset-actions-list: "<dark_gray>Actions: <gray><actions>"
-      preset-click-hint: "<gray>Click to select</gray>"
-      notes-prompt: "<gray>Optional notes (leave empty or type '<yellow>skip</yellow>' for none):"
-      notes-skip: "skip"
-      no-presets: "<#FF6B6B>No escalation presets are configured."
-      session-expired: "<#FF6B6B>Your punish session expired. Re-open the menu with /punish <player>."
+  punish-theme:
+    category-title: "<accent><bold>Punish</bold></accent> <muted>·</muted> <text><player></text>"
+    category-body: "<muted>Select a category. Options outside your rank or duration limit are locked.</muted>"
+    category-text: "<text>In-game chat</text>"
+    category-text-tooltip: "<muted>Punish text chat offenses.</muted>"
+    category-voice: "<text>Voice chat</text>"
+    category-voice-tooltip: "<muted>Punish voice chat offenses.</muted>"
+    category-both: "<text>Chat & voice</text>"
+    category-both-tooltip: "<muted>Apply every action of the preset (text + voice).</muted>"
+    icon-chat: "<text>In-game chat</text>"
+    icon-chat-caption: "<muted>Written chat</muted>"
+    icon-voice: "<text>Voice chat</text>"
+    icon-voice-caption: "<muted>Voice chat</muted>"
+    icon-both: "<text>Chat & voice</text>"
+    icon-both-caption: "<muted>Both together</muted>"
+    warning-icon: "<warning>Heads up</warning>"
+    warning-icon-caption: "<muted>Heads up</muted>"
+    category-chat-icon: "<text>Chat</text>"
+    category-chat-icon-caption: "<muted>Text chat offences</muted>"
+    category-voice-icon: "<text>Voice chat</text>"
+    category-voice-icon-caption: "<muted>Voice chat offences</muted>"
+    category-game-icon: "<text>Game</text>"
+    category-game-icon-caption: "<muted>Gameplay offences</muted>"
+    category-misc-icon: "<text>Misc</text>"
+    category-misc-icon-caption: "<muted>Everything else</muted>"
+    category-legacy-icon: "<text>Legacy presets</text>"
+    category-legacy-icon-caption: "<muted>Deprecated presets</muted>"
+    category-offence-count: "<muted><count> offence(s)</muted>"
+    offence-title: "<accent><bold><category></bold></accent> <muted>·</muted> <text><player></text>"
+    offence-body: "<muted>Select an offence. The punishment grows automatically with the player's own history.</muted>"
+    offence-tier-ladder: "<muted>Ladder: <ladder></muted>"
+    tier-title: "<accent><bold><offence></bold></accent> <muted>·</muted> <text><player></text>"
+    tier-body: "<muted>Select how severe this offence is. The tier that fits the player's history is marked.</muted>"
+    tier-history: "<muted>Previous offences in the last <days> day(s): <count></muted>"
+    tier-icon-caption: "<muted>Selected offence</muted>"
+    tier-label: "<text><label></text>"
+    tier-locked-label: "<danger><label></danger>"
+    tier-locked: "<danger>Locked — your rank allows at most <limit></danger>"
+    tier-locked-toast: "<danger>This option exceeds your rank limit and cannot be used.</danger>"
+    tier-locked-permission: "<danger>Locked — you lack <permission></danger>"
+    tier-locked-permission-toast: "<danger>This option exceeds your permissions and cannot be used.</danger>"
+    tier-skipped-rank: "<warning>Skipped — your rank allows at most <limit></warning>"
+    tier-skipped-permission: "<warning>Skipped — you lack <permission></warning>"
+    tier-recommended: "<success>Recommended — this player has <count> previous offence(s)</success>"
+    tier-recommended-badge: "<success>★</success>"
+    preset-title: "<accent><bold><category></bold></accent> <muted>·</muted> <text><player></text>"
+    preset-body: "<muted>Select an offense. Everything in the preset is applied at once. Add notes below.</muted>"
+    preset-description: "<muted><description></muted>"
+    preset-actions-list: "<muted>Actions: <actions></muted>"
+    preset-click-hint: "<muted>Click to select</muted>"
+    preset-title-label: "<accent><bold><preset></bold></accent>"
+    preset-locked-title: "<danger><bold><preset></bold></danger>"
+    preset-locked-label: "<muted>LOCKED PRESET</muted>"
+    preset-locked-permission: "<danger>Requires permission: <permission></danger>"
+    notes-prompt: "<muted>Optional notes (leave empty or type 'skip' for none):</muted>"
+    notes-skip: "skip"
+    no-presets: "<danger>No escalation presets are configured.</danger>"
+    no-offences: "<danger>No offences are configured. Add them to plugins/ControlBans/offences.yml.</danger>"
+    session-expired: "<danger>Your punish session expired. Re-open the menu with /punish <player>.</danger>"
+    nav-previous: "<muted>◀ Previous Page</muted>"
+    nav-next: "<muted>Next Page ▶</muted>"
+    nav-back: "<accent>◀ Back to Categories</accent>"
+    back-categories: "<accent>◀ Back to Categories</accent>"
+    back-offences: "<accent>◀ Back to <category></accent>"
+    back-tooltip: "<muted>Go back one screen.</muted>"
+    category-icon-caption: "<muted>Offences</muted>"
+    close: "<danger><bold>Close Menu</bold></danger>"
+    close-tooltip: "<muted>Click to exit this menu.</muted>"
 
 import:
   essentials-not-installed: "<#FF6B6B>✘ Essentials is not installed on this server."
@@ -586,11 +648,13 @@ admin:
     none-found: "<#FFD93D>Rollback >> <#FF8E8E>No active punishments found for that staff member in the requested timeframe."
     found: "<#FFD93D>Rollback >> <white><count><#B0B0B0> punishments found. Reverting..."
     success: "<#7FFF7F>Rollback >> <white><count><#AAFFAA> action(s) reverted."
+    partial: "<#FFD93D>Rollback >> <white><succeeded><#B0B0B0> action(s) reverted; <#FF8E8E><failed> failed. Check console."
 
 freeze:
   usage: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/freeze <player>"
   cannot-freeze: "<#FF6B6B>✘ <#FF8E8E>You cannot freeze this player."
   cannot-interact: "<#FF6B6B>✘ <#FF8E8E>You cannot interact while frozen."
+  cannot-chat: "<#FF6B6B>✘ <#FF8E8E>You cannot chat while frozen."
   cannot-attack: "<#FF6B6B>✘ <#FF8E8E>You cannot attack while frozen."
   logout-ban-reason: "Refusal to screenshare / Logged out while frozen"
   status: "<#5DADE2>❄ <#8BC4EA>Player <white><player> <#8BC4EA>is now <status><#8BC4EA>."
@@ -601,10 +665,11 @@ freeze:
   frozen-logout-warning: "<red>Do not log out or you will be banned!</red>"
 
 chat:
-  usage: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/chat <lock|slow|clear> [args]"
+  usage-commands: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/chat <lock|unlock|slow|clear> [args]"
   slow-usage: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/chat slow <seconds>"
   locked: "<#FF6B6B>🔒 <#FF8E8E>Global chat has been <bold>LOCKED</bold> by <white><player><#FF8E8E>."
   unlocked: "<#7FFF7F>🔓 <#AAFFAA>Global chat has been <bold>UNLOCKED</bold> by <white><player><#AAFFAA>."
+  already-unlocked: "<#FFD93D>ℹ <#FFCC80>Global chat is not locked."
   slowed: "<#FFD93D>⏱ <#FFCC80>Chat slowmode set to <white><seconds>s <#FFCC80>by <white><player><#FFCC80>."
   slow-disabled: "<#7FFF7F>⚡ <#AAFFAA>Chat slowmode disabled by <white><player><#AAFFAA>."
   cleared: "<#5DADE2>🧹 <#8BC4EA>Global chat cleared by <white><player><#8BC4EA>."
@@ -632,10 +697,12 @@ notes:
   no-notes: "<#FF6B6B>✘ <#FF8E8E>No notes found for <white><player><#FF8E8E>."
   header: "<gradient:#FF9800:#FFB74D><bold>Notes for <player></bold></gradient>"
   entry: "<#B0B0B0>[<#FFD93D><index><#B0B0B0>] <white><note> <#555555>- <gray><staff> <white><date>"
-  usage-add: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/note add <player> <note>"
-  usage-remove: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/note remove <player> <index>"
+  usage-add: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/note <player> add <note>"
+  usage-remove: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/note <player> remove <index>"
   usage-view: "<#FF6B6B>✘ <#FF8E8E>Usage: <white>/note <player>"
   invalid-index: "<#FF6B6B>✘ <#FF8E8E>Invalid note index."
+  disabled: "<#FF6B6B>✘ <#FF8E8E>Player notes are currently disabled."
+  limit: "<#FF6B6B>✘ <#FF8E8E>The note limit for <white><player><#FF8E8E> has been reached."
 
 banlist:
   header: "<gradient:#FF4444:#FF6666><bold>Active Bans</bold></gradient> <#B0B0B0>(<#FFD93D><count><#B0B0B0>)"
@@ -645,7 +712,7 @@ banlist:
 
 mutelist:
   header: "<gradient:#3498DB:#5DADE2><bold>Active Mutes</bold></gradient> <#B0B0B0>(<#FFD93D><count><#B0B0B0>)"
-  entry: "<#B0B0B0>• <white><player> <#555555>- <gray><reason> <#555555>(<white><staff><#555555>)"
+  entry-typed: "<#B0B0B0>• <white><player> <#555555>- <gray><reason> <#555555>(<white><type><#555555>, <white><staff><#555555>)"
   empty: "<#7FFF7F>✔ No active mutes."
   page-info: "<#B0B0B0>Page <white><page><#B0B0B0>/<white><maxpage><#B0B0B0>"
 
@@ -692,11 +759,22 @@ scheduled:
   check-reason: "<#B0B0B0>  Reason: <white><reason>"
   check-time: "<#B0B0B0>  Execute: <white><time>"
   check-staff: "<#B0B0B0>  Staff: <white><staff>"
+  created: "<#7FFF7F>✔ <#AAFFAA>Scheduled <white><type> <#AAFFAA>for <white><target> <#AAFFAA>at <white><time><#AAFFAA>."
+  create-failed: "<#FF6B6B>✘ <#FF8E8E>Could not schedule the punishment."
+  invalid-action: "<#FF6B6B>✘ <#FF8E8E>Unknown action <white><action><#FF8E8E>."
+  invalid-time: "<#FF6B6B>✘ <#FF8E8E>Invalid schedule time <white><input><#FF8E8E>. Use 30m, 2h, +1d or 2026-11-02 23:30."
+  unknown-option: "<#FF6B6B>✘ <#FF8E8E>Unknown option <white><option><#FF8E8E>."
+  unknown-player: "<#FF6B6B>✘ <#FF8E8E>Player <white><player> <#FF8E8E>is not known to this server."
+  cleared: "<#7FFF7F>✔ <#AAFFAA>Cancelled <white><count><#AAFFAA> scheduled punishment(s)."
+  clear-failed: "<#FF6B6B>✘ <#FF8E8E>Could not clear the scheduled punishments."
 bulkpunish:
   starting: "<#5DADE2>⏳ <#8BC4EA>Punishing <white><count><#8BC4EA> player(s) immediately..."
-  scheduling: "<#5DADE2>⏳ <#8BC4EA>Scheduling punishments for <white><count><#8BC4EA> player(s)..."
+  scheduling-at: "<#5DADE2>⏳ <#8BC4EA>Scheduling <white><count><#8BC4EA> player(s) for <white><time><#8BC4EA>..."
   scheduled: "<#7FFF7F>✔ <#AAFFAA>Scheduled punishments for <white><count><#AAFFAA> player(s)."
   complete: "<#7FFF7F>✔ <#AAFFAA>Bulk punishment complete. <white><success><#AAFFAA>/<white><failed><#AAFFAA> successful."
+  unknown-targets: "<#FF6B6B>✘ <#FF8E8E>Unknown player(s): <white><targets><#FF8E8E>."
+  usage-hint: "<#B0B0B0>Hint: put the reason after '/' — e.g. <white>/bulkpunishment ban Player / reason"
+  schedule-failed: "<#FF6B6B>✘ <#FF8E8E>Failed to schedule the punishment."
   cancelled: "<#FF6B6B>✘ <#FF8E8E>Bulk punishment cancelled."
   no-session: "<#FF6B6B>✘ <#FF8E8E>You don't have an active session."
   invalid-action: "<#FF6B6B>✘ <#FF8E8E>Invalid punishment type."

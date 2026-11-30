@@ -1,15 +1,21 @@
 package ret.tawny.controlbans.ui;
 
-import ret.tawny.controlbans.services.EscalationService;
-
 import java.util.UUID;
 
 /**
- * Tracks which target + category a staff member is currently picking a
- * preset for. Needed because dialog callbacks fire later (possibly minutes
- * after the dialog was opened) and must re-derive the context.
+ * Tracks which target a staff member is currently punishing and which step of
+ * the flow they are on.
+ *
+ * <p>Needed because the dialog callbacks fire later (possibly minutes after
+ * the dialog was opened) and must re-derive the context.</p>
+ *
+ * @param targetUuid the player being punished
+ * @param targetName the name of the player being punished
+ * @param categoryId the category the staff member picked, or {@code null}
+ * @param offenceId  the offence the staff member picked, or {@code null}
+ * @param createdAt  when the session was created
  */
-public record PunishSession(UUID targetUuid, String targetName, EscalationService.Category category, long createdAt) {
+public record PunishSession(UUID targetUuid, String targetName, String categoryId, String offenceId, long createdAt) {
 
     public static final long TTL_MILLIS = 5 * 60 * 1000L;
 

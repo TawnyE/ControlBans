@@ -2,7 +2,6 @@ package ret.tawny.controlbans.commands;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
-import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
@@ -28,6 +27,10 @@ public class NoteCommand extends CommandBase {
             sender.sendMessage(locale.getMessage("errors.no-permission"));
             return true;
         }
+        if (!plugin.getConfigManager().isNotesEnabled()) {
+            sender.sendMessage(locale.getMessage("notes.disabled"));
+            return true;
+        }
 
         if (args.length < 1) {
             sender.sendMessage(locale.getMessage("notes.usage-view"));
@@ -35,15 +38,17 @@ public class NoteCommand extends CommandBase {
         }
 
         String targetName = args[0];
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        String staffName = sender.getName();
         resolveUuid(targetName).thenAccept(targetUuid -> {
             if (targetUuid == null) {
-                scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return;
             }
 
             if (args.length >= 2 && args[1].equalsIgnoreCase("add")) {
                 if (args.length < 3) {
-                    scheduler.runTask(() -> sender.sendMessage(locale.getMessage("notes.usage-add")));
+                    sendToSender(feedbackSender, locale.getMessage("notes.usage-add"));
                     return;
                 }
                 StringJoiner noteJoiner = new StringJoiner(" ");
@@ -51,10 +56,21 @@ public class NoteCommand extends CommandBase {
                     noteJoiner.add(args[i]);
                 }
                 String noteText = noteJoiner.toString();
-                plugin.getNoteService().addNote(targetUuid, sender.getName(), noteText).thenRun(() ->
-                    scheduler.runTask(() -> sender.sendMessage(locale.getMessage("notes.added",
-                            Placeholder.unparsed("player", targetName))))
-                );
+                plugin.getNoteService().addNote(targetUuid, staffName, noteText).whenComplete((unused, throwable) -> {
+                    if (throwable != null) {
+                        if (throwable.getMessage() != null && throwable.getMessage().contains("notes-limit")) {
+                            sendToSender(feedbackSender, locale.getMessage("notes.limit",
+                                    Placeholder.unparsed("player", targetName)));
+                        } else if (throwable.getMessage() != null && throwable.getMessage().contains("notes-disabled")) {
+                            sendToSender(feedbackSender, locale.getMessage("notes.disabled"));
+                        } else {
+                            handlePunishmentError(throwable, feedbackSender, targetName);
+                        }
+                    } else {
+                        sendToSender(feedbackSender, locale.getMessage("notes.added",
+                                Placeholder.unparsed("player", targetName)));
+                    }
+                });
                 return;
             }
 
@@ -63,62 +79,58 @@ public class NoteCommand extends CommandBase {
                 try {
                     index = Integer.parseInt(args[2]);
                 } catch (NumberFormatException e) {
-                    scheduler.runTask(() -> sender.sendMessage(locale.getMessage("notes.usage-remove")));
+                    sendToSender(feedbackSender, locale.getMessage("notes.usage-remove"));
                     return;
                 }
-                plugin.getNoteService().removeNote(targetUuid, index).thenAccept(removed ->
-                    scheduler.runTask(() -> {
-                        if (removed) {
-                            sender.sendMessage(locale.getMessage("notes.removed",
-                                    Placeholder.unparsed("player", targetName),
-                                    Placeholder.unparsed("index", String.valueOf(index))));
-                        } else {
-                            sender.sendMessage(locale.getMessage("notes.invalid-index"));
-                        }
-                    })
-                );
+                plugin.getNoteService().removeNote(targetUuid, index).whenComplete((removed, throwable) -> {
+                    if (throwable != null) {
+                        handlePunishmentError(throwable, feedbackSender, targetName);
+                    } else if (Boolean.TRUE.equals(removed)) {
+                        sendToSender(feedbackSender, locale.getMessage("notes.removed",
+                                Placeholder.unparsed("player", targetName),
+                                Placeholder.unparsed("index", String.valueOf(index))));
+                    } else {
+                        sendToSender(feedbackSender, locale.getMessage("notes.invalid-index"));
+                    }
+                });
                 return;
             }
 
-            plugin.getNoteService().getNotes(targetUuid).thenAccept(playerNotes ->
-                scheduler.runTask(() -> {
-                    if (playerNotes.isEmpty()) {
-                        sender.sendMessage(locale.getMessage("notes.no-notes",
-                                Placeholder.unparsed("player", targetName)));
-                        return;
-                    }
-
-                    List<Component> lines = new ArrayList<>();
-                    lines.add(locale.getMessage("notes.header",
+            plugin.getNoteService().getNotes(targetUuid).whenComplete((playerNotes, throwable) -> {
+                if (throwable != null) {
+                    handlePunishmentError(throwable, feedbackSender, targetName);
+                    return;
+                }
+                if (playerNotes.isEmpty()) {
+                    sendToSender(feedbackSender, locale.getMessage("notes.no-notes",
                             Placeholder.unparsed("player", targetName)));
-                    lines.add(Component.empty());
+                    return;
+                }
 
-                    for (int i = 0; i < playerNotes.size(); i++) {
-                        PlayerNote note = playerNotes.get(i);
-                        String date = TimeUtil.formatDate(note.timestamp());
-                        lines.add(locale.getMessage("notes.entry",
-                                Placeholder.unparsed("index", String.valueOf(i + 1)),
-                                Placeholder.unparsed("note", note.noteText()),
-                                Placeholder.unparsed("staff", note.staffName()),
-                                Placeholder.unparsed("date", date)));
-                    }
+                List<Component> lines = new ArrayList<>();
+                lines.add(locale.getMessage("notes.header",
+                        Placeholder.unparsed("player", targetName)));
+                lines.add(Component.empty());
 
-                    lines.forEach(sender::sendMessage);
-                })
-            );
+                for (int i = 0; i < playerNotes.size(); i++) {
+                    PlayerNote note = playerNotes.get(i);
+                    String date = TimeUtil.formatDate(note.timestamp());
+                    lines.add(locale.getMessage("notes.entry",
+                            Placeholder.unparsed("index", String.valueOf(i + 1)),
+                            Placeholder.unparsed("note", note.noteText()),
+                            Placeholder.unparsed("staff", note.staffName()),
+                            Placeholder.unparsed("date", date)));
+                }
+
+                runForSender(feedbackSender, liveSender -> lines.forEach(liveSender::sendMessage));
+            });
         });
 
         return true;
     }
 
     private CompletableFuture<UUID> resolveUuid(String name) {
-        Player online = Bukkit.getPlayerExact(name);
-        if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
-
-        return plugin.getStorage().getUuidByName(name).thenCompose(uuid -> {
-            if (uuid != null) return CompletableFuture.completedFuture(uuid);
-            return CompletableFuture.supplyAsync(() -> ret.tawny.controlbans.util.UuidUtil.lookupUuid(name));
-        });
+        return plugin.getPunishmentService().getPlayerResolver().getPlayerUuid(name);
     }
 
     @Override

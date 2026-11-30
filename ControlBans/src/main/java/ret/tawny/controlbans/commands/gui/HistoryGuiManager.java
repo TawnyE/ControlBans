@@ -15,15 +15,20 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.profile.PlayerProfile;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.locale.LocaleManager;
 import ret.tawny.controlbans.menus.ControlBansHolder;
 import ret.tawny.controlbans.model.Punishment;
 import ret.tawny.controlbans.model.PunishmentType;
+import ret.tawny.controlbans.services.PlayerResolver;
 import ret.tawny.controlbans.services.PunishmentService;
 import ret.tawny.controlbans.util.TimeUtil;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 
@@ -41,19 +46,19 @@ public class HistoryGuiManager {
     }
 
     public static class HistoryHolder extends ControlBansHolder {
-        private final OfflinePlayer target;
+        private final PlayerResolver.TargetSnapshot target;
         private final int page;
         private final Filter filter;
         private final UUID viewerUuid;
 
-        public HistoryHolder(OfflinePlayer target, int page, Filter filter, UUID viewerUuid) {
+        public HistoryHolder(PlayerResolver.TargetSnapshot target, int page, Filter filter, UUID viewerUuid) {
             this.target = target;
             this.page = page;
             this.filter = filter;
             this.viewerUuid = viewerUuid;
         }
 
-        public OfflinePlayer getTarget() { return target; }
+        public PlayerResolver.TargetSnapshot getTarget() { return target; }
         public int getPage() { return page; }
         public Filter getFilter() { return filter; }
 
@@ -74,79 +79,115 @@ public class HistoryGuiManager {
         public static final List<Filter> ALL_FILTERS = List.of(ALL, ACTIVE, BANS, MUTES, WARNINGS);
     }
 
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
     public void openHistoryGui(Player viewer, OfflinePlayer target) {
+        openHistoryGui(viewer, snapshot(target), 1, Filter.ALL);
+    }
+
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
+    public void openHistoryGui(Player viewer, OfflinePlayer target, int page) {
+        openHistoryGui(viewer, snapshot(target), page, Filter.ALL);
+    }
+
+    public void openHistoryGui(Player viewer, PlayerResolver.TargetSnapshot target) {
         openHistoryGui(viewer, target, 1, Filter.ALL);
     }
 
-    public void openHistoryGui(Player viewer, OfflinePlayer target, int page) {
+    public void openHistoryGui(Player viewer, PlayerResolver.TargetSnapshot target, int page) {
         openHistoryGui(viewer, target, page, Filter.ALL);
     }
 
-    public void openHistoryGui(Player viewer, OfflinePlayer target, int page, Filter filter) {
+    public void openHistoryGui(Player viewer, PlayerResolver.TargetSnapshot target, int page, Filter filter) {
+        if (viewer == null || target == null || target.uuid() == null) return;
+
+        UUID viewerId = viewer.getUniqueId();
         int startPage = Math.max(1, page);
-        punishmentService.getPunishmentHistory(target.getUniqueId(), 200).thenAccept(punishments -> {
-            punishments.sort(Comparator.comparingLong(Punishment::getCreatedTime).reversed());
+        CompletableFuture<List<Punishment>> historyFuture =
+                punishmentService.getPunishmentHistory(target.uuid(), 200);
+        CompletableFuture<PlayerProfile> profileFuture =
+                GuiContext.captureProfile(plugin, target.uuid(), target.name());
 
-            Predicate<Punishment> filterPredicate = switch (filter.key()) {
-                case "active" -> p -> p.isActive() && !p.isExpired();
-                case "bans" -> p -> p.getType().isBan();
-                case "mutes" -> p -> p.getType().isMute();
-                case "warnings" -> p -> p.getType() == PunishmentType.WARN;
-                default -> p -> true;
-            };
+        historyFuture.thenCombine(profileFuture, (history, profile) -> new Object[]{history, profile})
+                .whenComplete((data, throwable) -> {
+                    if (throwable != null) {
+                        plugin.getLogger().warning("Failed to fetch history for GUI: " + throwable.getMessage());
+                        plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                                liveViewer.sendMessage(locale.getMessage("errors.database-error")));
+                        return;
+                    }
 
-            List<Punishment> filtered = punishments.stream()
-                    .filter(filterPredicate)
-                    .toList();
+                    @SuppressWarnings("unchecked")
+                    List<Punishment> history = (List<Punishment>) data[0];
+                    PlayerProfile profile = (PlayerProfile) data[1];
+                    plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                            showHistory(liveViewer, target, filter, startPage, history, profile));
+                });
+    }
 
-            int maxPage = Math.max(1, (int) Math.ceil((double) filtered.size() / ITEMS_PER_PAGE));
-            int currentPage = startPage > maxPage ? maxPage : startPage;
+    private void showHistory(Player viewer,
+                             PlayerResolver.TargetSnapshot target,
+                             Filter filter,
+                             int startPage,
+                             List<Punishment> punishments,
+                             PlayerProfile profile) {
+        List<Punishment> sorted = new ArrayList<>(punishments);
+        sorted.sort(Comparator.comparingLong(Punishment::getCreatedTime).reversed());
 
-            List<ItemStack> items = new ArrayList<>();
-            int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-            int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, filtered.size());
+        Predicate<Punishment> filterPredicate = switch (filter.key()) {
+            case "active" -> p -> p.isActive() && !p.isExpired();
+            case "bans" -> p -> p.getType().isBan();
+            case "mutes" -> p -> p.getType().isAnyMute();
+            case "warnings" -> p -> p.getType() == PunishmentType.WARN;
+            default -> p -> true;
+        };
 
-            for (int i = startIndex; i < endIndex; i++) {
-                items.add(createPunishmentItem(filtered.get(i)));
-            }
+        List<Punishment> filtered = sorted.stream().filter(filterPredicate).toList();
+        int maxPage = Math.max(1, (int) Math.ceil((double) filtered.size() / ITEMS_PER_PAGE));
+        int currentPage = startPage > maxPage ? maxPage : startPage;
 
-            ItemStack headItem = createPlayerHeadItem(target, filtered);
+        List<ItemStack> items = new ArrayList<>();
+        int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, filtered.size());
+        for (int i = startIndex; i < endIndex; i++) {
+            items.add(createPunishmentItem(filtered.get(i)));
+        }
 
-            plugin.getSchedulerAdapter().runTaskForPlayer(viewer, () -> {
-                Component title = locale.getMessage("gui.history.title",
-                        Placeholder.unparsed("player", target.getName() != null ? target.getName() : locale.getRawMessage("gui.history.unknown-player")),
-                        Placeholder.unparsed("page", String.valueOf(currentPage)),
-                        Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
+        ItemStack headItem = createPlayerHeadItem(target, profile, filtered);
+        Component title = locale.getMessage("gui.history.title",
+                Placeholder.unparsed("player", target.name()),
+                Placeholder.unparsed("page", String.valueOf(currentPage)),
+                Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
 
-                Inventory inv = Bukkit.createInventory(new HistoryHolder(target, currentPage, filter, viewer.getUniqueId()), 54, title);
+        Inventory inv = Bukkit.createInventory(
+                new HistoryHolder(target, currentPage, filter, viewer.getUniqueId()), 54, title);
+        for (int i = 0; i < items.size(); i++) {
+            inv.setItem(i, items.get(i));
+        }
 
-                for (int i = 0; i < items.size(); i++) {
-                    inv.setItem(i, items.get(i));
-                }
+        int[] filterSlots = {46, 47, 48, 50, 51};
+        for (int i = 0; i < Filter.ALL_FILTERS.size(); i++) {
+            Filter f = Filter.ALL_FILTERS.get(i);
+            boolean isSelected = f.key().equals(filter.key());
+            inv.setItem(filterSlots[i], createFilterItem(f, isSelected));
+        }
 
-                int[] filterSlots = {46, 47, 48, 50, 51};
-                for (int i = 0; i < Filter.ALL_FILTERS.size(); i++) {
-                    Filter f = Filter.ALL_FILTERS.get(i);
-                    boolean isSelected = f.key().equals(filter.key());
-                    inv.setItem(filterSlots[i], createFilterItem(f, isSelected));
-                }
+        inv.setItem(45, (currentPage > 1) ? createNavItem("gui.nav-previous") : createFillerGlass());
+        inv.setItem(49, headItem);
+        inv.setItem(53, (currentPage < maxPage) ? createNavItem("gui.nav-next") : createFillerGlass());
 
-                inv.setItem(45, (currentPage > 1) ? createNavItem("gui.nav-previous") : createFillerGlass());
-                inv.setItem(49, headItem);
-                inv.setItem(53, (currentPage < maxPage) ? createNavItem("gui.nav-next") : createFillerGlass());
+        ItemStack filler = createFillerGlass();
+        for (int i = 0; i < 54; i++) {
+            if (inv.getItem(i) == null) inv.setItem(i, filler);
+        }
 
-                ItemStack filler = createFillerGlass();
-                for (int i = 0; i < 54; i++) {
-                    if (inv.getItem(i) == null) inv.setItem(i, filler);
-                }
+        viewer.openInventory(inv);
+    }
 
-                viewer.openInventory(inv);
-            });
-        }).exceptionally(ex -> {
-            viewer.sendMessage(locale.getMessage("errors.database-error"));
-            plugin.getLogger().warning("Failed to fetch history for GUI: " + ex.getMessage());
-            return null;
-        });
+    private static PlayerResolver.TargetSnapshot snapshot(OfflinePlayer target) {
+        if (target == null) return null;
+        return new PlayerResolver.TargetSnapshot(target.getUniqueId(), target.getName());
     }
 
     private ItemStack createFilterItem(Filter filter, boolean selected) {
@@ -208,14 +249,21 @@ public class HistoryGuiManager {
         return item;
     }
 
-    private ItemStack createPlayerHeadItem(OfflinePlayer target, List<Punishment> history) {
+    private ItemStack createPlayerHeadItem(PlayerResolver.TargetSnapshot target,
+                                           PlayerProfile profile,
+                                           List<Punishment> history) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
         if (meta != null) {
-            try { meta.setOwningPlayer(target); } catch (Exception ignored) {}
+            if (profile != null) {
+                try {
+                    meta.setOwnerProfile(profile);
+                } catch (Exception ignored) {
+                }
+            }
 
             meta.displayName(locale.getMessage("gui.history.player-head-name",
-                    Placeholder.unparsed("player", target.getName() != null ? target.getName() : locale.getRawMessage("gui.history.unknown-player"))));
+                    Placeholder.unparsed("player", target.name())));
 
             long bans = history.stream().filter(p -> p.getType().isBan()).count();
             long mutes = history.stream().filter(p -> p.getType().isMute()).count();

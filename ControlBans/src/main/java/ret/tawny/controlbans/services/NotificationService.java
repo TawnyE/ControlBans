@@ -1,6 +1,5 @@
 package ret.tawny.controlbans.services;
 
-import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
@@ -19,7 +18,6 @@ import ret.tawny.controlbans.util.SchedulerAdapter;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
-import java.util.regex.Pattern;
 
 public class NotificationService {
 
@@ -28,8 +26,6 @@ public class NotificationService {
     private final LocaleManager localeManager;
     private final SchedulerAdapter scheduler;
     private final ProxyService proxyService;
-
-    private static final Pattern IP_PATTERN = Pattern.compile("^([0-9]{1,3}\\.){3}[0-9]{1,3}$");
 
     public NotificationService(ControlBansPlugin plugin) {
         this.plugin = plugin;
@@ -43,18 +39,20 @@ public class NotificationService {
         if (!configManager.isBroadcastEnabled()) return;
         if (punishment.isSilent()) return;
         Component message = formatBroadcastMessage(punishment);
-        
+
         if (configManager.isBroadcastPlayers()) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                // Staff with alerts.receive get the staff alert instead — avoid double-notify.
-                if (player.hasPermission("controlbans.alerts.receive")) continue;
-                player.sendMessage(message);
+                scheduler.runTaskForPlayer(player, () -> {
+                    if (player.isOnline() && !player.hasPermission("controlbans.alerts.receive")) {
+                        player.sendMessage(message);
+                    }
+                });
             }
         }
         if (configManager.isBroadcastConsole()) {
-            Bukkit.getConsoleSender().sendMessage(message);
+            scheduler.runTask(() -> Bukkit.getConsoleSender().sendMessage(message));
         }
-        
+
         proxyService.sendBroadcastMessage(LegacyComponentSerializer.legacySection().serialize(message));
     }
 
@@ -68,18 +66,20 @@ public class NotificationService {
             return;
         }
         if (!configManager.isBroadcastEnabled()) return;
-        String display = IP_PATTERN.matcher(playerName).matches() ? IpUtil.maskIp(playerName) : playerName;
+        String display = IpUtil.isIpOrCidr(playerName) ? IpUtil.maskIp(playerName) : playerName;
         Component message = localeManager.getMessage("broadcasts.unban",
                 Placeholder.unparsed("player", display),
                 Placeholder.unparsed("staff", staffName));
-                
+
         if (configManager.isBroadcastPlayers()) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                player.sendMessage(message);
+                scheduler.runTaskForPlayer(player, () -> {
+                    if (player.isOnline()) player.sendMessage(message);
+                });
             }
         }
         if (configManager.isBroadcastConsole()) {
-            Bukkit.getConsoleSender().sendMessage(message);
+            scheduler.runTask(() -> Bukkit.getConsoleSender().sendMessage(message));
         }
 
         proxyService.sendBroadcastMessage(LegacyComponentSerializer.legacySection().serialize(message));
@@ -99,16 +99,18 @@ public class NotificationService {
         Component message = localeManager.getMessage("broadcasts.unmute",
                 Placeholder.unparsed("player", playerName),
                 Placeholder.unparsed("staff", staffName));
-                
+
         if (configManager.isBroadcastPlayers()) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                player.sendMessage(message);
+                scheduler.runTaskForPlayer(player, () -> {
+                    if (player.isOnline()) player.sendMessage(message);
+                });
             }
         }
         if (configManager.isBroadcastConsole()) {
-            Bukkit.getConsoleSender().sendMessage(message);
+            scheduler.runTask(() -> Bukkit.getConsoleSender().sendMessage(message));
         }
-        
+
         proxyService.sendBroadcastMessage(LegacyComponentSerializer.legacySection().serialize(message));
         sendStaffAlertForAction("unmute", playerName, staffName);
     }
@@ -161,17 +163,21 @@ public class NotificationService {
             }
         }
 
+        final Sound finalAlertSound = alertSound;
         float volume = configManager.getStaffAlertVolume();
         float pitch = configManager.getStaffAlertPitch();
         String notifyPerm = configManager.getReportNotifyPermission();
 
         for (Player online : Bukkit.getOnlinePlayers()) {
-            if (online.hasPermission("controlbans.alerts.receive") || online.hasPermission(notifyPerm)) {
-                online.sendMessage(message);
-                if (alertSound != null) {
-                    online.playSound(online.getLocation(), alertSound, volume, pitch);
+            scheduler.runTaskForPlayer(online, () -> {
+                if (!online.isOnline()) return;
+                if (online.hasPermission("controlbans.alerts.receive") || online.hasPermission(notifyPerm)) {
+                    online.sendMessage(message);
+                    if (finalAlertSound != null) {
+                        online.playSound(online.getLocation(), finalAlertSound, volume, pitch);
+                    }
                 }
-            }
+            });
         }
     }
 
@@ -200,24 +206,39 @@ public class NotificationService {
                 Component kickMessage = formatKickScreen(punishment);
                 if (punishment.isIpBan() && punishment.getTargetIp() != null) {
                     for (Player player : Bukkit.getOnlinePlayers()) {
-                        if (punishment.getTargetIp().equals(getPlayerIp(player.getUniqueId()))) {
-                            player.kick(kickMessage);
-                            proxyService.sendKickPlayerMessage(player.getName(),
-                                    LegacyComponentSerializer.legacySection().serialize(kickMessage));
-                        }
+                        scheduler.runTaskForPlayer(player, () -> {
+                            if (!player.isOnline()) return;
+                            String playerIp = getPlayerIp(player);
+                            if (playerIp != null && IpUtil.matches(punishment.getTargetIp(), playerIp)) {
+                                player.kick(kickMessage);
+                                proxyService.sendKickPlayerMessage(player.getName(),
+                                        LegacyComponentSerializer.legacySection().serialize(kickMessage));
+                            }
+                        });
                     }
                 } else {
                     Player target = Bukkit.getPlayer(punishment.getTargetUuid());
-                    if (target != null && target.isOnline()) target.kick(kickMessage);
+                    if (target != null) {
+                        scheduler.runTaskForPlayer(target, () -> {
+                            if (target.isOnline()) target.kick(kickMessage);
+                        });
+                    }
                     proxyService.sendKickPlayerMessage(punishment.getTargetName(),
                             LegacyComponentSerializer.legacySection().serialize(kickMessage));
                 }
             }
 
-            if (punishment.getType().isMute()) {
+            if (punishment.getType().isMute() || punishment.getType() == PunishmentType.WARN) {
                 Player target = Bukkit.getPlayer(punishment.getTargetUuid());
-                if (target != null && target.isOnline()) {
-                    formatMuteScreen(punishment).forEach(target::sendMessage);
+                if (target != null) {
+                    scheduler.runTaskForPlayer(target, () -> {
+                        if (target.isOnline()) {
+                            formatMuteScreen(punishment).forEach(target::sendMessage);
+                        }
+                    });
+                } else {
+                    proxyService.sendPlayerMessage(punishment.getTargetUuid(),
+                            formatMuteScreen(punishment));
                 }
             }
 
@@ -235,7 +256,7 @@ public class NotificationService {
         String configPath = punishment.isIpBan()
                 ? (punishment.isPermanent() ? "screens.ip_ban" : "screens.ip_tempban")
                 : (punishment.getType() == PunishmentType.KICK ? "screens.kick"
-                        : (punishment.isPermanent() ? "screens.ban" : "screens.tempban"));
+                : (punishment.isPermanent() ? "screens.ban" : "screens.tempban"));
         return Component.join(JoinConfiguration.newlines(), formatPunishmentScreen(punishment, configPath));
     }
 
@@ -246,7 +267,7 @@ public class NotificationService {
         else configPath = punishment.isIpBan()
                 ? (punishment.isPermanent() ? "screens.ip_mute" : "screens.ip_tempmute")
                 : (punishment.getType() == PunishmentType.WARN ? "screens.warn"
-                        : (punishment.isPermanent() ? "screens.mute" : "screens.tempmute"));
+                : (punishment.isPermanent() ? "screens.mute" : "screens.tempmute"));
         return formatPunishmentScreen(punishment, configPath);
     }
 
@@ -272,8 +293,10 @@ public class NotificationService {
         return localeManager.getMessageList(configPath, placeholders);
     }
 
-    private String getPlayerIp(UUID uuid) {
-        Player player = Bukkit.getPlayer(uuid);
-        return player != null && player.getAddress() != null ? player.getAddress().getAddress().getHostAddress() : null;
+    private String getPlayerIp(Player player) {
+        if (player == null || player.getAddress() == null || player.getAddress().getAddress() == null) {
+            return null;
+        }
+        return IpUtil.normalizeIp(player.getAddress().getAddress().getHostAddress());
     }
 }

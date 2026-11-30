@@ -1,10 +1,9 @@
 package ret.tawny.controlbans.commands;
 
-import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.services.PlayerResolver.TargetSnapshot;
 
 import java.util.List;
 import java.util.StringJoiner;
@@ -40,20 +39,27 @@ public class ReportCommand extends CommandBase {
         }
 
         String targetName = args[0];
+        UUID reporterUuid = player.getUniqueId();
+        String reporterName = player.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
-        if (sender.getName() != null && sender.getName().equalsIgnoreCase(targetName)) {
+        if (reporterName != null && reporterName.equalsIgnoreCase(targetName)) {
             sender.sendMessage(locale.getMessage("report.self-report"));
             return true;
         }
 
-        resolveTarget(targetName).thenAccept(target -> {
-            if (target == null) {
-                scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+        resolveTarget(targetName).whenComplete((target, throwable) -> {
+            if (throwable != null || target == null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return;
             }
 
             if (args.length == 1) {
-                scheduler.runTask(() -> plugin.getReportGuiManager().openReportMenu(player, target));
+                runForSender(feedbackSender, liveSender -> {
+                    if (liveSender instanceof Player livePlayer) {
+                        plugin.getReportGuiManager().openReportMenu(livePlayer, target);
+                    }
+                });
                 return;
             }
 
@@ -64,23 +70,24 @@ public class ReportCommand extends CommandBase {
             String reason = reasonJoiner.toString();
 
             plugin.getReportService().submitReport(
-                    player.getUniqueId(),
-                    player.getName(),
+                    reporterUuid,
+                    reporterName,
                     targetName,
-                    target.getUniqueId(),
+                    target.uuid(),
                     reason,
                     null
-            ).whenComplete((submitted, throwable) -> {
-                if (throwable != null) {
-                    plugin.getLogger().log(java.util.logging.Level.WARNING, "Failed to submit report", throwable);
+            ).whenComplete((submitted, error) -> {
+                if (error != null) {
+                    plugin.getLogger().log(java.util.logging.Level.WARNING, "Failed to submit report", error);
+                    sendToSender(feedbackSender, locale.getMessage("errors.database-error"));
                 }
             });
         });
         return true;
     }
 
-    private CompletableFuture<OfflinePlayer> resolveTarget(String name) {
-        return plugin.getPunishmentService().getPlayerResolver().getOfflineTarget(name);
+    private CompletableFuture<TargetSnapshot> resolveTarget(String name) {
+        return plugin.getPunishmentService().getPlayerResolver().getTargetSnapshot(name);
     }
 
     @Override

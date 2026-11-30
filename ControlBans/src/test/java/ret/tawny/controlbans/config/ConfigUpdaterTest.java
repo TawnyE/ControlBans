@@ -270,4 +270,102 @@ class ConfigUpdaterTest {
         assertFalse(tweaked.equals(bundled));
         assertNull(ConfigUpdater.mergeDefaultKeys(tweaked, bundled));
     }
+
+    @Test
+    void bundledOffencesFileMergesWithItselfUnchanged() throws Exception {
+        String bundled;
+        try (InputStream in = getClass().getResourceAsStream("/offences.yml")) {
+            assertNotNull(in, "bundled offences.yml not on test classpath");
+            bundled = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertNull(ConfigUpdater.mergeDefaultKeys(bundled, bundled));
+    }
+
+    @Test
+    void aMissingNestedOffenceIsBackFilled() {
+        String user = """
+                categories:
+                  chat:
+                    name: "Chat"
+
+                offences:
+                  chat:
+                    advertising:
+                      name: "Advertising"
+                      tiers:
+                        - tier: 0
+                          actions: ["TEMPMUTE 7d"]
+                """;
+        String defaults = """
+                categories:
+                  chat:
+                    name: "Chat"
+
+                offences:
+                  chat:
+                    advertising:
+                      name: "Advertising"
+                      tiers:
+                        - tier: 0
+                          actions: ["TEMPMUTE 7d"]
+                    spamming:
+                      name: "Spamming"
+                      tiers:
+                        - tier: 0
+                          actions: ["TEMPMUTE 1h"]
+                """;
+
+        String merged = ConfigUpdater.mergeDefaultKeys(user, defaults);
+
+        assertNotNull(merged, "the missing offence must be back-filled");
+        assertTrue(merged.contains("    spamming:"), "the new offence was not inserted:\n" + merged);
+        assertTrue(merged.contains("      name: \"Spamming\""), "the new offence body was not inserted:\n" + merged);
+        // The user's own content survives unchanged.
+        assertTrue(merged.contains("    advertising:"));
+        assertTrue(merged.contains("      name: \"Advertising\""));
+    }
+
+    @Test
+    void aMissingNestedCategoryIsBackFilled() {
+        String user = """
+                categories:
+                  chat:
+                    name: "Chat"
+
+                offences:
+                  chat:
+                    spam:
+                      name: "Spam"
+                      tiers:
+                        - tier: 0
+                          actions: ["KICK"]
+                """;
+        String defaults = """
+                categories:
+                  chat:
+                    name: "Chat"
+                  voice:
+                    name: "Voice"
+
+                offences:
+                  chat:
+                    spam:
+                      name: "Spam"
+                      tiers:
+                        - tier: 0
+                          actions: ["KICK"]
+                  voice:
+                    spam:
+                      name: "Spam"
+                      tiers:
+                        - tier: 0
+                          actions: ["TEMPVOICEMUTE 1h"]
+                """;
+
+        String merged = ConfigUpdater.mergeDefaultKeys(user, defaults);
+
+        assertNotNull(merged, "the missing category must be back-filled");
+        assertTrue(merged.contains("  voice:"), "the voice category was not inserted:\n" + merged);
+        assertTrue(merged.contains("    spam:"), "the voice offence was not inserted:\n" + merged);
+    }
 }

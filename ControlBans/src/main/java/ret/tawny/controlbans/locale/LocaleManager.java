@@ -7,6 +7,8 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.config.SyncStateStore;
+import ret.tawny.controlbans.config.VersionedFileSync;
 import ret.tawny.controlbans.config.YamlHealth;
 
 import java.io.ByteArrayOutputStream;
@@ -15,6 +17,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -22,9 +26,19 @@ import java.util.stream.Collectors;
 public class LocaleManager {
 
     private final ControlBansPlugin plugin;
-    private FileConfiguration localeConfig;
-    private FileConfiguration fallbackConfig;
+    private volatile LocaleSnapshot snapshot = LocaleSnapshot.empty();
+    private volatile boolean lastLoadSuccessful;
     private final MiniMessage miniMessage;
+
+    /**
+     * The active and fallback locale files are published together so a
+     * runtime reload can never expose a half-swapped pair.
+     */
+    private record LocaleSnapshot(FileConfiguration active, FileConfiguration fallback) {
+        private static LocaleSnapshot empty() {
+            return new LocaleSnapshot(new YamlConfiguration(), new YamlConfiguration());
+        }
+    }
 
     public LocaleManager(ControlBansPlugin plugin) {
         this.plugin = plugin;
@@ -33,6 +47,7 @@ public class LocaleManager {
     }
 
     public void loadLocales() {
+        lastLoadSuccessful = false;
         String lang = plugin.getConfigManager().getLanguage();
         File defaultLocaleFile = new File(plugin.getDataFolder(), "locales/en.yml");
         File localesFolder = defaultLocaleFile.getParentFile();
@@ -74,19 +89,27 @@ public class LocaleManager {
             regenerateEnglish();
         }
 
-        this.localeConfig = YamlConfiguration.loadConfiguration(localeFile);
+        // Versioned sync: values that changed upstream are applied, values the
+        // owner edited are kept. Runs before the file is loaded so the new
+        // values are the ones that end up in memory.
+        syncLocaleVersion(defaultLocaleFile);
+
+        FileConfiguration loadedLocale = YamlConfiguration.loadConfiguration(localeFile);
+        FileConfiguration loadedFallback = new YamlConfiguration();
+        boolean fallbackLoaded = false;
 
         try (InputStream fallbackStream = plugin.getResource("locales/en.yml")) {
             if (fallbackStream != null) {
-                this.fallbackConfig = YamlConfiguration.loadConfiguration(
+                loadedFallback = YamlConfiguration.loadConfiguration(
                         new InputStreamReader(fallbackStream, StandardCharsets.UTF_8));
-                mergeBundledLocale(fallbackConfig, "locales/common-additions.yml");
-                syncLocaleFiles(localesFolder);
+                fallbackLoaded = true;
+                mergeBundledLocale(loadedFallback, "locales/common-additions.yml");
+                syncLocaleFiles(localesFolder, loadedFallback);
                 // Reload active locale from disk so backfilled keys apply immediately
-                // (syncLocaleFiles updates files on disk, but localeConfig was already loaded).
-                this.localeConfig = YamlConfiguration.loadConfiguration(localeFile.exists() ? localeFile : defaultLocaleFile);
+                // (syncLocaleFiles updates files on disk, but loadedLocale was already loaded).
+                loadedLocale = YamlConfiguration.loadConfiguration(localeFile.exists() ? localeFile : defaultLocaleFile);
                 // Merge any still-missing keys from fallback into memory so a single restart heals old data-folder files.
-                mergeMissingValues(fallbackConfig, localeConfig, "");
+                mergeMissingValues(loadedFallback, loadedLocale, "");
             } else {
                 throw new IllegalStateException("Default English locale file is missing from the plugin JAR.");
             }
@@ -94,15 +117,33 @@ public class LocaleManager {
             plugin.getLogger().severe("Could not load fallback English locale from JAR: " + e.getMessage());
         }
 
-        mergeBundledLocale(localeConfig, "locales/common-additions.yml");
+        mergeBundledLocale(loadedLocale, "locales/common-additions.yml");
+        this.snapshot = new LocaleSnapshot(loadedLocale, loadedFallback);
+        lastLoadSuccessful = fallbackLoaded;
     }
 
     public String getRawMessage(String key) {
-        String message = localeConfig.getString(key);
+        LocaleSnapshot current = snapshot;
+        String message = current.active().getString(key);
         if (message == null) {
-            message = fallbackConfig.getString(key, "<red>Missing translation key: " + key);
+            message = current.fallback().getString(key, "<red>Missing translation key: " + key);
         }
         return repairMojibakeIfNeeded(message);
+    }
+
+    /**
+     * Whether a translation key exists at all.
+     *
+     * <p>Used for the optional parts of the UI: a category the owner added
+     * himself has no icon caption in the locale file, and the menu falls back
+     * to the category's own name instead of showing "Missing translation key".</p>
+     *
+     * @param key the dotted key path
+     */
+    public boolean hasMessage(String key) {
+        if (key == null || key.isEmpty()) return false;
+        LocaleSnapshot current = snapshot;
+        return current.active().contains(key) || current.fallback().contains(key);
     }
 
     public Component getMessage(String key, TagResolver... resolvers) {
@@ -110,13 +151,14 @@ public class LocaleManager {
     }
 
     public List<Component> getMessageList(String key, TagResolver... resolvers) {
-        List<String> messages = localeConfig.getStringList(key);
+        LocaleSnapshot current = snapshot;
+        List<String> messages = current.active().getStringList(key);
         if (messages.isEmpty()) {
-            String single = localeConfig.getString(key);
+            String single = current.active().getString(key);
             if (single != null) messages = List.of(single);
-            else messages = fallbackConfig.getStringList(key);
+            else messages = current.fallback().getStringList(key);
             if (messages.isEmpty()) {
-                String fallbackSingle = fallbackConfig.getString(key);
+                String fallbackSingle = current.fallback().getString(key);
                 if (fallbackSingle != null) messages = List.of(fallbackSingle);
             }
         }
@@ -127,8 +169,9 @@ public class LocaleManager {
                 .collect(Collectors.toList());
     }
 
-    public void reload() {
+    public boolean reload() {
         loadLocales();
+        return lastLoadSuccessful;
     }
 
     private void ensureDefaultLocales(File localesFolder) {
@@ -149,6 +192,152 @@ public class LocaleManager {
             plugin.getLogger().severe("Could not extract locales/en.yml from the plugin JAR: "
                     + extractFailure.getMessage());
         }
+    }
+
+    /**
+     * Keeps {@code locales/en.yml} in sync with the bundled locale.
+     *
+     * <p>The bundled locale carries a {@code locale-version} marker and the
+     * plugin remembers the values it applied last time in
+     * {@code state/locale-state.yml}. When the bundled version is newer, the
+     * values that changed upstream are written into the owner's file — unless
+     * the owner changed them too, in which case the owner's text is kept and
+     * reported as "kept (customised)".</p>
+     *
+     * <p>The comparison is done on the raw MiniMessage strings: the markup is
+     * never parsed and never re-formatted.</p>
+     */
+    private void syncLocaleVersion(File localeFile) {
+        if (localeFile == null || !localeFile.isFile()) {
+            return;
+        }
+
+        String bundledText = readBundledLocaleText();
+        if (bundledText == null) {
+            return;
+        }
+
+        String installedText;
+        try {
+            installedText = Files.readString(localeFile.toPath(), StandardCharsets.UTF_8);
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Could not read " + localeFile.getName() + ": " + exception.getMessage());
+            return;
+        }
+
+        int bundledVersion = intValue(bundledText, VersionedFileSync.LOCALE_MARKER, 1);
+        Integer installedVersion = intValueOrNull(installedText, VersionedFileSync.LOCALE_MARKER);
+        File stateFile = new File(new File(plugin.getDataFolder(), "state"), "locale-state.yml");
+        SyncStateStore.State state = SyncStateStore.read(stateFile);
+
+        VersionedFileSync.Outcome outcome = VersionedFileSync.sync(new VersionedFileSync.Request(
+                installedText,
+                bundledText,
+                VersionedFileSync.LOCALE_MARKER,
+                bundledVersion,
+                installedVersion,
+                state == null ? null : state.version(),
+                state == null ? null : state.values(),
+                plugin.isLocaleAutoUpdateRequested(),
+                plugin.isLocaleResyncRequested(),
+                Set.of()));
+
+        if (!outcome.text().equals(installedText)) {
+            // Never hand the owner a locale file that does not parse any more.
+            // The sync works on raw lines, so a mistake there could produce
+            // invalid YAML — in that case the original file is kept and the
+            // version is not advanced, so the next boot tries again.
+            String healthError = YamlHealth.validate(outcome.text());
+            if (healthError != null) {
+                plugin.getLogger().warning("The locale update would have produced invalid YAML ("
+                        + healthError + ") — your " + localeFile.getName() + " was left unchanged.");
+                return;
+            }
+            try {
+                File tmpFile = new File(localeFile.getParentFile(), localeFile.getName() + ".tmp");
+                Files.writeString(tmpFile.toPath(), outcome.text(), StandardCharsets.UTF_8);
+                Files.move(tmpFile.toPath(), localeFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException exception) {
+                plugin.getLogger().warning("Could not update " + localeFile.getName() + ": " + exception.getMessage());
+                return;
+            }
+        }
+
+        switch (outcome.mode()) {
+            case FIRST_RUN -> SyncStateStore.write(stateFile, outcome.version(),
+                    VersionedFileSync.canonicalValues(installedText, Set.of(VersionedFileSync.LOCALE_MARKER)));
+            case RECOVERED -> SyncStateStore.write(stateFile, outcome.version(),
+                    VersionedFileSync.canonicalValues(installedText, Set.of(VersionedFileSync.LOCALE_MARKER)));
+            case UPGRADE, RESYNC -> SyncStateStore.write(stateFile, outcome.version(),
+                    VersionedFileSync.canonicalValues(bundledText, Set.of(VersionedFileSync.LOCALE_MARKER)));
+            default -> {
+                // UP_TO_DATE / DISABLED: keep the existing baseline untouched.
+            }
+        }
+
+        switch (outcome.mode()) {
+            case FIRST_RUN -> plugin.getLogger().info(
+                    "Locale version tracking initialised (version " + outcome.version() + "). Your current messages were kept "
+                            + "unchanged; future plugin updates will only replace messages you did not edit yourself.");
+            case RECOVERED -> plugin.getLogger().info(
+                    "Locale sync state was missing — your current messages were adopted as the baseline (version "
+                            + outcome.version() + "). No message was changed.");
+            case RESYNC -> plugin.getLogger().info(
+                    "Locale re-synced to the bundled defaults (version " + outcome.version() + "): "
+                            + outcome.updatedKeys().size() + " message(s) overwritten.");
+            case UPGRADE -> {
+                StringBuilder summary = new StringBuilder("Locale updated: ")
+                        .append(outcome.updatedKeys().size()).append(" message(s) updated, ")
+                        .append(outcome.keptKeys().size()).append(" kept (customised)");
+                if (!outcome.keptKeys().isEmpty()) {
+                    summary.append(" [").append(String.join(", ", outcome.keptKeys())).append(']');
+                }
+                plugin.getLogger().info(summary.toString());
+            }
+            case DISABLED -> plugin.getLogger().info(
+                    "Locale auto-update is disabled (auto-update-locale: false) — your locale file was left unchanged.");
+            case UP_TO_DATE -> {
+                // nothing to report
+            }
+        }
+    }
+
+    /** Reads the bundled {@code locales/en.yml} as text. */
+    private String readBundledLocaleText() {
+        try (InputStream stream = plugin.getResource("locales/en.yml")) {
+            if (stream == null) {
+                return null;
+            }
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Could not read locales/en.yml from the plugin JAR: " + exception.getMessage());
+            return null;
+        }
+    }
+
+    private int intValue(String yamlText, String key, int fallback) {
+        Integer value = intValueOrNull(yamlText, key);
+        return value == null ? fallback : value;
+    }
+
+    private Integer intValueOrNull(String yamlText, String key) {
+        YamlConfiguration configuration = YamlConfiguration.loadConfiguration(
+                new java.io.StringReader(yamlText));
+        if (!configuration.contains(key)) {
+            return null;
+        }
+        Object raw = configuration.get(key);
+        if (raw instanceof Number number) {
+            return number.intValue();
+        }
+        if (raw instanceof String text) {
+            try {
+                return Integer.parseInt(text.strip());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void warnQuarantinedLocale(String lang, String healthError, File backup) {
@@ -182,7 +371,7 @@ public class LocaleManager {
         }
     }
 
-    private void syncLocaleFiles(File localesFolder) {
+    private void syncLocaleFiles(File localesFolder, FileConfiguration fallbackConfig) {
         if (fallbackConfig == null || localesFolder == null || !localesFolder.exists()) {
             return;
         }

@@ -29,9 +29,25 @@ public interface StorageInterface {
     CompletableFuture<Optional<Punishment>> getActiveIpMute(String ip);
     CompletableFuture<Optional<Punishment>> getPunishmentById(String id);
 
+    CompletableFuture<List<Punishment>> getActiveBans();
+    CompletableFuture<List<Punishment>> getActiveMutes();
     CompletableFuture<List<Punishment>> getPunishmentHistory(UUID uuid, int limit);
     CompletableFuture<List<Punishment>> getRecentPunishments(int limit);
     CompletableFuture<List<Punishment>> getAllPunishments();
+
+    /**
+     * Counts how often the player committed an offence.
+     *
+     * <p>Drives the escalation ladder: the tier applied to an offence is the
+     * number of previous occurrences of that offence (or of its category, when
+     * cross-offence escalation is enabled).</p>
+     *
+     * @param uuid       the target player
+     * @param offenceIds the offence ids to count
+     * @param sinceMs    only punishments created at or after this timestamp count
+     * @return the number of matching punishments
+     */
+    CompletableFuture<Integer> countOffences(UUID uuid, java.util.Collection<String> offenceIds, long sinceMs);
 
     CompletableFuture<Void> removeBan(UUID uuid, UUID removedBy, String removedByName);
     CompletableFuture<Void> removeMute(UUID uuid, UUID removedBy, String removedByName);
@@ -47,6 +63,9 @@ public interface StorageInterface {
     CompletableFuture<String> getLastKnownName(UUID uuid);
     CompletableFuture<UUID> getUuidByName(String name);
 
+    /** Case-insensitive variant of {@link #getUuidByName(String)}. */
+    CompletableFuture<UUID> getUuidByNameIgnoreCase(String name);
+
     CompletableFuture<List<String>> getNamesStartingWith(String prefix);
 
     CompletableFuture<Set<String>> getIpsForUuid(UUID uuid);
@@ -56,6 +75,7 @@ public interface StorageInterface {
     CompletableFuture<Void> addAppeal(String punishmentId, UUID uuid, String message, long timestamp);
     CompletableFuture<Long> getLastAppealTime(UUID uuid);
     CompletableFuture<Integer> getAppealCount(UUID uuid, long sinceTimestamp);
+    CompletableFuture<Long> getOldestAppealTime(UUID uuid, long sinceTimestamp);
     CompletableFuture<List<ret.tawny.controlbans.services.AppealService.Appeal>> getAppeals();
     CompletableFuture<Boolean> updateAppealStatus(int appealId, String status);
 
@@ -72,10 +92,25 @@ public interface StorageInterface {
 
     CompletableFuture<Void> importPunishment(Punishment punishment);
 
-CompletableFuture<Void> saveScheduledPunishment(ScheduledPunishment scheduled);
-CompletableFuture<Optional<ScheduledPunishment>> getScheduledPunishment(String scheduleId);
-CompletableFuture<List<ScheduledPunishment>> getAllScheduledPunishments();
-CompletableFuture<List<ScheduledPunishment>> getDueScheduledPunishments(long atOrBefore);
-CompletableFuture<Void> removeScheduledPunishment(String scheduleId);
-CompletableFuture<Void> removeScheduledPunishmentsForTarget(UUID targetUuid);
+    CompletableFuture<Void> saveScheduledPunishment(ScheduledPunishment scheduled);
+    CompletableFuture<Optional<ScheduledPunishment>> getScheduledPunishment(String scheduleId);
+    CompletableFuture<List<ScheduledPunishment>> getAllScheduledPunishments();
+    CompletableFuture<List<ScheduledPunishment>> getDueScheduledPunishments(long atOrBefore);
+
+    /**
+     * Atomically claims a due schedule if it is unclaimed, its lease has
+     * expired, or it is already owned by {@code claimedBy}.
+     */
+    CompletableFuture<Boolean> claimScheduledPunishment(String scheduleId, String claimedBy,
+                                                         long now, long claimUntil);
+
+    /** Releases an owned claim and moves its next execution time to {@code retryAt}. */
+    CompletableFuture<Boolean> releaseScheduledPunishment(String scheduleId, String claimedBy,
+                                                           long retryAt);
+
+    /** Deletes a schedule only while its row is still owned by {@code claimedBy}. */
+    CompletableFuture<Boolean> removeClaimedScheduledPunishment(String scheduleId, String claimedBy);
+
+    CompletableFuture<Void> removeScheduledPunishment(String scheduleId);
+    CompletableFuture<Void> removeScheduledPunishmentsForTarget(UUID targetUuid);
 }

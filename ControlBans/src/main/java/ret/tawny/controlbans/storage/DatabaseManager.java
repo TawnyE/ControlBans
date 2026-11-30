@@ -10,14 +10,12 @@ import ret.tawny.controlbans.storage.dao.PunishmentDao;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,6 +29,8 @@ public class DatabaseManager implements StorageInterface {
     private ExecutorService asyncExecutor;
     private ExecutorService fallbackExecutor;
     private final PunishmentDao punishmentDao;
+    private final Set<CompletableFuture<?>> pendingOperations =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean shutdown;
     private static final AtomicInteger EXECUTOR_THREAD_ID = new AtomicInteger();
 
@@ -48,55 +48,27 @@ public class DatabaseManager implements StorageInterface {
             return thread;
         };
         this.asyncExecutor = new java.util.concurrent.ThreadPoolExecutor(
-            2,
-            8,
-            60L, TimeUnit.SECONDS,
-            new java.util.concurrent.LinkedBlockingQueue<>(500),
-            threadFactory,
-            (runnable, executor) -> {
-                if (plugin.getConfigManager().isDebugLoggingEnabled()) {
-                    plugin.getLogger().fine("Database task queue full (500 tasks); diverting task to fallback executor to avoid data loss.");
-                } else {
-                    plugin.getLogger().log(Level.WARNING, "Database task queue full (500 tasks); diverting task to fallback executor to avoid data loss. Consider increasing database.pool.maximum-pool-size or reducing punishment burst.");
-                }
-                try {
-                    fallbackExecutor.execute(runnable);
-                } catch (java.util.concurrent.RejectedExecutionException e) {
-                    plugin.getLogger().log(Level.SEVERE, "Fallback executor rejected DB task — possible data loss", e);
-                }
-            }
-        );
-        // Bounded fallback to avoid OOM under sustained burst (500 cap + CallerRuns-like backpressure)
-        this.fallbackExecutor = new java.util.concurrent.ThreadPoolExecutor(
-            1, 1,
-            0L, TimeUnit.MILLISECONDS,
-            new java.util.concurrent.LinkedBlockingQueue<>(500),
-            runnable -> {
-                Thread thread = new Thread(runnable, "ControlBans-DB-Fallback");
-                thread.setDaemon(true);
-                return thread;
-            },
-            (runnable, exec) -> {
-                // Never run JDBC on the caller thread for the primary path, but as a
-                // last resort (fallback also full) run on a dedicated overflow thread
-                // rather than dropping the task and hanging its future forever.
-                try {
-                    if (!exec.getQueue().offer(runnable, 500, TimeUnit.MILLISECONDS)) {
-                        plugin.getLogger().log(Level.SEVERE, "Fallback DB queue full after 500ms wait — running on overflow thread "
-                                + runnable.getClass().getName() + ". Increase pool size or reduce burst.");
-                        Thread overflow = new Thread(runnable, "ControlBans-DB-Overflow");
-                        overflow.setDaemon(true);
-                        overflow.start();
+                2, 8, 60L, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(500),
+                threadFactory,
+                (runnable, executor) -> {
+                    try {
+                        fallbackExecutor.execute(runnable);
+                    } catch (java.util.concurrent.RejectedExecutionException exception) {
+                        throw new java.util.concurrent.RejectedExecutionException(
+                                "ControlBans database queues are full", exception);
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    plugin.getLogger().log(Level.SEVERE, "Interrupted while enqueueing DB task — running on overflow thread "
-                            + runnable.getClass().getName(), e);
-                    Thread overflow = new Thread(runnable, "ControlBans-DB-Overflow");
-                    overflow.setDaemon(true);
-                    overflow.start();
                 }
-            }
+        );
+        this.fallbackExecutor = new java.util.concurrent.ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(500),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "ControlBans-DB-Fallback");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
         );
     }
 
@@ -110,14 +82,14 @@ public class DatabaseManager implements StorageInterface {
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "");
             plugin.getLogger().log(Level.WARNING, "╔══════════════════════════════════════════════════════════════╗");
-            plugin.getLogger().log(Level.WARNING, "║  ControlBans — Database Connection Failed                   ║");
+            plugin.getLogger().log(Level.WARNING, "║  ControlBans — Database Connection Failed                    ║");
             plugin.getLogger().log(Level.WARNING, "╠══════════════════════════════════════════════════════════════╣");
-            plugin.getLogger().log(Level.WARNING, "║  Could not connect to the database. Check the following:   ║");
+            plugin.getLogger().log(Level.WARNING, "║  Could not connect to the database. Check the following:     ║");
             plugin.getLogger().log(Level.WARNING, "║                                                              ║");
-            plugin.getLogger().log(Level.WARNING, "║  1. Is your MySQL server running? (or SQLite file writable?)║");
-            plugin.getLogger().log(Level.WARNING, "║  2. Are the host/port in config.yml correct?                ║");
-            plugin.getLogger().log(Level.WARNING, "║  3. Does the database and user exist?                       ║");
-            plugin.getLogger().log(Level.WARNING, "║  4. Is the database reachable from this server?             ║");
+            plugin.getLogger().log(Level.WARNING, "║  1. Is your MySQL server running? (or SQLite file writable?) ║");
+            plugin.getLogger().log(Level.WARNING, "║  2. Are the host/port in config.yml correct?                 ║");
+            plugin.getLogger().log(Level.WARNING, "║  3. Does the database and user exist?                        ║");
+            plugin.getLogger().log(Level.WARNING, "║  4. Is the database reachable from this server?              ║");
             plugin.getLogger().log(Level.WARNING, "║                                                              ║");
             plugin.getLogger().log(Level.WARNING, "║  Host: " + config.getDatabaseHost() + ":" + config.getDatabasePort() + "  Database: " + config.getDatabaseName() + "║");
             plugin.getLogger().log(Level.WARNING, "╚══════════════════════════════════════════════════════════════╝");
@@ -133,14 +105,16 @@ public class DatabaseManager implements StorageInterface {
                 return;
             }
             int banDays = config.getJanitorBanRetentionDays();
+            int muteDays = config.getJanitorMuteRetentionDays();
             int kickDays = config.getJanitorKickRetentionDays();
             int warnDays = config.getJanitorWarningRetentionDays();
             int reportDays = config.getJanitorReportRetentionDays();
 
             long now = System.currentTimeMillis();
-            long banRetention, kickRetention, warningRetention, reportRetention;
+            long banRetention, muteRetention, kickRetention, warningRetention, reportRetention;
             try {
                 banRetention = now - Math.multiplyExact((long) banDays, 24L * 60 * 60 * 1000);
+                muteRetention = now - Math.multiplyExact((long) muteDays, 24L * 60 * 60 * 1000);
                 kickRetention = now - Math.multiplyExact((long) kickDays, 24L * 60 * 60 * 1000);
                 warningRetention = now - Math.multiplyExact((long) warnDays, 24L * 60 * 60 * 1000);
                 reportRetention = now - Math.multiplyExact((long) reportDays, 24L * 60 * 60 * 1000);
@@ -152,18 +126,29 @@ public class DatabaseManager implements StorageInterface {
             // Use PreparedStatement with parameters to avoid SQL concatenation and allow index use
             try (Connection conn = getConnection()) {
                 int deletedBans = 0;
-                for (String table : new String[]{"controlbans_bans", "controlbans_mutes", "controlbans_voicemutes"}) {
-                    try (java.sql.PreparedStatement ps = conn.prepareStatement("DELETE FROM " + table + " WHERE until > 0 AND until < ?")) {
-                        ps.setLong(1, banRetention);
-                        deletedBans += ps.executeUpdate();
-                    }
+                try (java.sql.PreparedStatement ps = conn.prepareStatement("DELETE FROM controlbans_bans WHERE until > 0 AND until < ?")) {
+                    ps.setLong(1, banRetention);
+                    deletedBans += ps.executeUpdate();
                 }
                 if (deletedBans > 0) {
                     if (plugin.getConfigManager().isDebugLoggingEnabled()) {
-                        plugin.getLogger().info("[Database Janitor] Purged " + deletedBans + " ancient temporary punishments.");
+                        plugin.getLogger().info("[Database Janitor] Purged " + deletedBans + " ancient temporary bans.");
                     } else {
-                        plugin.getLogger().fine("[Database Janitor] Purged " + deletedBans + " ancient temporary punishments.");
+                        plugin.getLogger().fine("[Database Janitor] Purged " + deletedBans + " ancient temporary bans.");
                     }
+                }
+
+                // Mutes used to be purged with the BAN retention window, which
+                // deleted mutes far earlier than their own retention allowed.
+                int deletedMutes = 0;
+                for (String table : new String[]{"controlbans_mutes", "controlbans_voicemutes"}) {
+                    try (java.sql.PreparedStatement ps = conn.prepareStatement("DELETE FROM " + table + " WHERE until > 0 AND until < ?")) {
+                        ps.setLong(1, muteRetention);
+                        deletedMutes += ps.executeUpdate();
+                    }
+                }
+                if (deletedMutes > 0) {
+                    plugin.getLogger().info("[Database Janitor] Purged " + deletedMutes + " ancient temporary mutes.");
                 }
 
                 int deletedKicks;
@@ -207,11 +192,8 @@ public class DatabaseManager implements StorageInterface {
         switch (databaseType) {
             case "mysql", "mariadb" -> setupMysqlDataSource(hikariConfig);
             case "sqlite" -> setupSqliteDataSource(hikariConfig);
-            default -> {
-                plugin.getLogger().warning("Invalid database type '" + databaseType + "', defaulting to SQLite. Valid options: sqlite, mysql, mariadb.");
-                setupSqliteDataSource(hikariConfig);
-                isSqlite = true;
-            }
+            default -> throw new IllegalArgumentException(
+                    "Invalid database type '" + databaseType + "'. Valid options: sqlite, mysql, mariadb.");
         }
 
         // Elite: don't override SQLite's single-connection setting (1 writer) — pooling 10 would cause SQLITE_BUSY
@@ -242,8 +224,10 @@ public class DatabaseManager implements StorageInterface {
                 "ret.tawny.controlbans.libs.mysql.cj.jdbc.Driver",
                 "com.mysql.cj.jdbc.Driver"));
         hikariConfig.setJdbcUrl(
-                String.format("jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&useUnicode=true&characterEncoding=UTF-8",
-                        config.getDatabaseHost(), config.getDatabasePort(), config.getDatabaseName()));
+                String.format("jdbc:mysql://%s:%d/%s?useSSL=%s&requireSSL=%s&verifyServerCertificate=%s&allowPublicKeyRetrieval=true&serverTimezone=UTC&useUnicode=true&characterEncoding=UTF-8",
+                        config.getDatabaseHost(), config.getDatabasePort(), config.getDatabaseName(),
+                        config.isDatabaseSslEnabled(), config.isDatabaseSslEnabled(),
+                        config.isDatabaseCertificateVerificationEnabled()));
         hikariConfig.setUsername(config.getDatabaseUsername());
         hikariConfig.setPassword(config.getDatabasePassword());
         hikariConfig.addDataSourceProperty("cachePrepStmts", "true");
@@ -338,6 +322,7 @@ public class DatabaseManager implements StorageInterface {
         return executeQueryAsync(conn -> punishmentDao.getActiveBanByName(conn, name));
     }
 
+    @Override
     public CompletableFuture<Optional<Punishment>> getActiveIpBan(String ip) {
         return executeQueryAsync(conn -> punishmentDao.getActiveIpBan(conn, ip));
     }
@@ -358,6 +343,16 @@ public class DatabaseManager implements StorageInterface {
     }
 
     @Override
+    public CompletableFuture<List<Punishment>> getActiveBans() {
+        return executeQueryAsync(punishmentDao::getActiveBans);
+    }
+
+    @Override
+    public CompletableFuture<List<Punishment>> getActiveMutes() {
+        return executeQueryAsync(punishmentDao::getActiveMutes);
+    }
+
+    @Override
     public CompletableFuture<List<Punishment>> getPunishmentHistory(UUID uuid, int limit) {
         return executeQueryAsync(conn -> punishmentDao.getPunishmentHistory(conn, uuid, limit));
     }
@@ -370,6 +365,11 @@ public class DatabaseManager implements StorageInterface {
     @Override
     public CompletableFuture<List<Punishment>> getAllPunishments() {
         return executeQueryAsync(punishmentDao::getAllPunishments);
+    }
+
+    @Override
+    public CompletableFuture<Integer> countOffences(UUID uuid, java.util.Collection<String> offenceIds, long sinceMs) {
+        return executeQueryAsync(conn -> punishmentDao.countOffences(conn, uuid, offenceIds, sinceMs));
     }
 
     @Override
@@ -428,6 +428,11 @@ public class DatabaseManager implements StorageInterface {
     }
 
     @Override
+    public CompletableFuture<UUID> getUuidByNameIgnoreCase(String name) {
+        return executeQueryAsync(conn -> punishmentDao.getUuidByNameIgnoreCase(conn, name));
+    }
+
+    @Override
     public CompletableFuture<List<String>> getNamesStartingWith(String prefix) {
         return executeQueryAsync(conn -> punishmentDao.getNamesStartingWith(conn, prefix));
     }
@@ -460,6 +465,11 @@ public class DatabaseManager implements StorageInterface {
     @Override
     public CompletableFuture<Integer> getAppealCount(UUID uuid, long sinceTimestamp) {
         return executeQueryAsync(conn -> punishmentDao.getAppealCount(conn, uuid, sinceTimestamp));
+    }
+
+    @Override
+    public CompletableFuture<Long> getOldestAppealTime(UUID uuid, long sinceTimestamp) {
+        return executeQueryAsync(conn -> punishmentDao.getOldestAppealTime(conn, uuid, sinceTimestamp));
     }
 
     @Override
@@ -503,6 +513,23 @@ public class DatabaseManager implements StorageInterface {
     @Override
     public CompletableFuture<List<ScheduledPunishment>> getDueScheduledPunishments(long atOrBefore) {
         return executeQueryAsync(conn -> punishmentDao.getDueScheduled(conn, atOrBefore));
+    }
+
+    @Override
+    public CompletableFuture<Boolean> claimScheduledPunishment(String scheduleId, String claimedBy,
+                                                                long now, long claimUntil) {
+        return executeQueryAsync(conn -> punishmentDao.claimScheduled(conn, scheduleId, claimedBy, now, claimUntil));
+    }
+
+    @Override
+    public CompletableFuture<Boolean> releaseScheduledPunishment(String scheduleId, String claimedBy,
+                                                                  long retryAt) {
+        return executeQueryAsync(conn -> punishmentDao.releaseScheduled(conn, scheduleId, claimedBy, retryAt));
+    }
+
+    @Override
+    public CompletableFuture<Boolean> removeClaimedScheduledPunishment(String scheduleId, String claimedBy) {
+        return executeQueryAsync(conn -> punishmentDao.removeClaimedScheduled(conn, scheduleId, claimedBy));
     }
 
     @Override
@@ -561,33 +588,72 @@ public class DatabaseManager implements StorageInterface {
     }
 
     public CompletableFuture<Void> executeAsync(DatabaseOperation operation) {
-        return CompletableFuture.runAsync(() -> {
-            if (shutdown) {
-                throw new java.util.concurrent.CancellationException("Database shutting down — operation cancelled");
-            }
-            try (Connection connection = getConnection()) {
-                operation.execute(connection);
-            } catch (SQLException e) {
-                throw new RuntimeException("Database operation failed", e);
-            }
-        }, asyncExecutor);
+        if (shutdown) {
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Database shutting down"));
+        }
+        try {
+            return track(CompletableFuture.runAsync(() -> {
+                if (shutdown) {
+                    throw new java.util.concurrent.CancellationException("Database shutting down — operation cancelled");
+                }
+                try (Connection connection = getConnection()) {
+                    operation.execute(connection);
+                } catch (SQLException e) {
+                    throw new RuntimeException("Database operation failed", e);
+                }
+            }, asyncExecutor));
+        } catch (java.util.concurrent.RejectedExecutionException exception) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Database task queue is full", exception));
+        }
     }
 
     public <T> CompletableFuture<T> executeQueryAsync(DatabaseQuery<T> query) {
-        return CompletableFuture.supplyAsync(() -> {
-            if (shutdown) {
-                throw new java.util.concurrent.CancellationException("Database shutting down — query cancelled");
-            }
-            try (Connection connection = getConnection()) {
-                return query.execute(connection);
-            } catch (SQLException e) {
-                throw new RuntimeException("Database query failed", e);
-            }
-        }, asyncExecutor);
+        if (shutdown) {
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException("Database shutting down"));
+        }
+        try {
+            return track(CompletableFuture.supplyAsync(() -> {
+                if (shutdown) {
+                    throw new java.util.concurrent.CancellationException("Database shutting down — query cancelled");
+                }
+                try (Connection connection = getConnection()) {
+                    return query.execute(connection);
+                } catch (SQLException e) {
+                    throw new RuntimeException("Database query failed", e);
+                }
+            }, asyncExecutor));
+        } catch (java.util.concurrent.RejectedExecutionException exception) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Database task queue is full", exception));
+        }
     }
 
+    private <T> CompletableFuture<T> track(CompletableFuture<T> future) {
+        pendingOperations.add(future);
+        future.whenComplete((ignored, error) -> pendingOperations.remove(future));
+        return future;
+    }
+
+    /**
+     * The database type actually in use.
+     *
+     * <p>The raw config value is coerced here: an unknown type used to reach
+     * {@link SchemaMigrator} verbatim, where it produced a MySQL-style
+     * {@code AUTO_INCREMENT} primary key that SQLite rejects — the plugin then
+     * died with "Failed to create database tables" instead of falling back to
+     * SQLite the way the connection setup already did.</p>
+     */
     public String getDatabaseType() {
-        return config.getDatabaseType().toLowerCase();
+        String raw = config.getDatabaseType();
+        if (raw == null) return "sqlite";
+        String type = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (type) {
+            case "sqlite", "mysql", "mariadb" -> type;
+            default -> "sqlite";
+        };
     }
 
     @Override
@@ -617,11 +683,24 @@ public class DatabaseManager implements StorageInterface {
             try {
                 if (!fallbackExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
                     fallbackExecutor.shutdownNow();
+                    if (!fallbackExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                        plugin.getLogger().warning("Fallback database executor did not shut down cleanly.");
+                    }
                 }
             } catch (InterruptedException e) {
                 fallbackExecutor.shutdownNow();
                 Thread.currentThread().interrupt();
             }
+        }
+
+        if (!pendingOperations.isEmpty()) {
+            java.util.concurrent.CancellationException cancellation =
+                    new java.util.concurrent.CancellationException(
+                            "Database operation cancelled during plugin shutdown");
+            for (CompletableFuture<?> pending : pendingOperations) {
+                pending.completeExceptionally(cancellation);
+            }
+            pendingOperations.clear();
         }
 
         if (dataSource != null && !dataSource.isClosed()) {

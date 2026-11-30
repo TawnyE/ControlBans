@@ -25,18 +25,28 @@ public class ChatCommand extends CommandBase {
         }
 
         if (args.length < 1) {
-            sender.sendMessage(locale.getMessage("chat.usage"));
+            sender.sendMessage(locale.getMessage("chat.usage-commands"));
             return true;
         }
 
         String sub = args[0].toLowerCase();
         switch (sub) {
-            case "lock":
+            case "lock": {
                 boolean current = plugin.getChatManager().isLocked();
                 plugin.getChatManager().setLocked(!current);
                 Component lockMessage = !current ? locale.getMessage("chat.locked", Placeholder.unparsed("player", sender.getName())) : locale.getMessage("chat.unlocked", Placeholder.unparsed("player", sender.getName()));
                 Bukkit.broadcast(lockMessage);
                 break;
+            }
+            case "unlock": {
+                if (!plugin.getChatManager().isLocked()) {
+                    sender.sendMessage(locale.getMessage("chat.already-unlocked"));
+                    break;
+                }
+                plugin.getChatManager().setLocked(false);
+                Bukkit.broadcast(locale.getMessage("chat.unlocked", Placeholder.unparsed("player", sender.getName())));
+                break;
+            }
             case "slow":
                 if (args.length < 2) {
                     sender.sendMessage(locale.getMessage("chat.slow-usage"));
@@ -80,7 +90,7 @@ public class ChatCommand extends CommandBase {
     @Override
     public List<String> onTab(CommandSender sender, String[] args) {
         if (args.length == 1) {
-            return Arrays.asList("lock", "slow", "clear");
+            return Arrays.asList("lock", "unlock", "slow", "clear");
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("slow")) {
             return Arrays.asList("off", "5", "10", "30", "60");

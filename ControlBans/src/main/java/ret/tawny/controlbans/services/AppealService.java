@@ -54,7 +54,10 @@ public class AppealService {
 
                 return storage.getAppealCount(targetUuid, windowStart).thenCompose(count -> {
                     if (count >= maxSubmissions) {
-                        return CompletableFuture.completedFuture(AppealResult.limitReached(now + cooldownMillis));
+                        return storage.getOldestAppealTime(targetUuid, windowStart).thenApply(oldestTime -> {
+                            long nextAllowed = oldestTime > 0 ? (oldestTime + windowMillis) : (now + cooldownMillis);
+                            return AppealResult.limitReached(Math.max(now, nextAllowed));
+                        });
                     }
 
                     return insertAppeal(punishmentId, targetUuid, message, now);

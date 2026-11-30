@@ -42,21 +42,27 @@ public class SettingsGuiManager {
     }
 
     public void openSettingsGui(Player player) {
-        Inventory inv = Bukkit.createInventory(new SettingsHolder(player.getUniqueId()), 27, plugin.getLocaleManager().getMessage("gui.settings.title"));
+        if (player == null) return;
 
-        inv.setItem(10, createBooleanItem(Material.REDSTONE_TORCH, "gui.settings.items.silent-bans.name",
-                plugin.getConfigManager().isSilentByDefault()));
+        UUID viewerId = player.getUniqueId();
+        plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) -> {
+            Inventory inv = Bukkit.createInventory(new SettingsHolder(livePlayer.getUniqueId()), 27,
+                    plugin.getLocaleManager().getMessage("gui.settings.title"));
 
-        inv.setItem(12, createBooleanItem(Material.PAPER, "gui.settings.items.broadcast-bans.name",
-                plugin.getConfigManager().isBroadcastEnabled()));
+            inv.setItem(10, createBooleanItem(Material.REDSTONE_TORCH, "gui.settings.items.silent-bans.name",
+                    plugin.getConfigManager().isSilentByDefault()));
 
-        inv.setItem(14, createTextItem(Material.NAME_TAG, "gui.settings.items.bedrock-prefix.name",
-                plugin.getConfigManager().getBedrockPrefix()));
+            inv.setItem(12, createBooleanItem(Material.PAPER, "gui.settings.items.broadcast-bans.name",
+                    plugin.getConfigManager().isBroadcastEnabled()));
 
-        inv.setItem(16, createBooleanItem(Material.ENDER_EYE, "gui.settings.items.alts-punishment.name",
-                plugin.getConfigManager().isAltPunishEnabled()));
+            inv.setItem(14, createTextItem(Material.NAME_TAG, "gui.settings.items.bedrock-prefix.name",
+                    plugin.getConfigManager().getBedrockPrefix()));
 
-        player.openInventory(inv);
+            inv.setItem(16, createBooleanItem(Material.ENDER_EYE, "gui.settings.items.alts-punishment.name",
+                    plugin.getConfigManager().isAltPunishEnabled()));
+
+            livePlayer.openInventory(inv);
+        });
     }
 
     public void handleClick(Player player, ItemStack item) {
@@ -69,7 +75,7 @@ public class SettingsGuiManager {
         if (type == Material.NAME_TAG) {
             player.closeInventory();
             player.sendMessage(plugin.getLocaleManager().getMessage("gui.settings.prompt-bedrock-prefix"));
-            chatListener.awaitInput(player, "integrations.geyser.bedrock-prefix");
+            awaitBedrockPrefix(player);
         } else if (type == Material.REDSTONE_TORCH) {
             toggleBoolean(player, "punishments.broadcast.silent-by-default");
         } else if (type == Material.PAPER) {
@@ -79,35 +85,55 @@ public class SettingsGuiManager {
         }
     }
 
+    private void awaitBedrockPrefix(Player player) {
+        UUID viewerId = player.getUniqueId();
+        chatListener.awaitInput(player, input -> {
+            if (input == null || input.equalsIgnoreCase("cancel")) {
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) ->
+                        livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.cancelled")));
+                return;
+            }
+
+            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) ->
+                    livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updating")));
+
+            String value = input.trim();
+            plugin.updateConfigValue("integrations.geyser.bedrock-prefix", value)
+                    .whenComplete((result, exception) ->
+                            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) -> {
+                                if (exception != null) {
+                                    plugin.getLogger().log(Level.SEVERE, "Failed to save configuration", exception);
+                                    livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.save-failed",
+                                            Placeholder.unparsed("error", String.valueOf(exception.getMessage()))));
+                                    return;
+                                }
+                                livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updated",
+                                        Placeholder.unparsed("path", "integrations.geyser.bedrock-prefix"),
+                                        Placeholder.unparsed("value", value)));
+                            }));
+        });
+    }
+
     private void toggleBoolean(Player player, String configPath) {
+        UUID viewerId = player.getUniqueId();
         player.closeInventory();
         player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updating"));
 
-        // Config I/O + reload() must run on the main thread (YamlConfiguration and
-        // reload are not thread-safe). This is a quick local file write, not a DB call.
-        plugin.getSchedulerAdapter().runTask(() -> {
-            try {
-                boolean current = plugin.getConfig().getBoolean(configPath);
-                boolean newValue = !current;
-
-                plugin.getConfig().set(configPath, newValue);
-                plugin.saveConfig();
-                plugin.reload();
-
-                if (player.isOnline()) {
-                    player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updated",
+        boolean current = plugin.getConfigManager().getBoolean(configPath, false);
+        boolean newValue = !current;
+        plugin.updateConfigValue(configPath, newValue).whenComplete((result, exception) ->
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) -> {
+                    if (exception != null) {
+                        plugin.getLogger().log(Level.SEVERE, "Failed to save settings", exception);
+                        livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.save-failed",
+                                Placeholder.unparsed("error", String.valueOf(exception.getMessage()))));
+                        return;
+                    }
+                    livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updated",
                             Placeholder.unparsed("path", configPath),
                             Placeholder.unparsed("value", String.valueOf(newValue))));
-                    openSettingsGui(player);
-                }
-            } catch (Exception e) {
-                plugin.getLogger().log(Level.SEVERE, "Failed to save settings", e);
-                if (player.isOnline()) {
-                    player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.save-failed",
-                            Placeholder.unparsed("error", String.valueOf(e.getMessage()))));
-                }
-            }
-        });
+                    openSettingsGui(livePlayer);
+                }));
     }
 
     private ItemStack createBooleanItem(Material material, String nameKey, boolean value) {

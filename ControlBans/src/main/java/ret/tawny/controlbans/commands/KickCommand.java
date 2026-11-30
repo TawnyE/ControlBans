@@ -50,14 +50,15 @@ public class KickCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         for (String target : targets) {
             punishmentService.kickPlayer(target, reason, staffUuid, staffName, silent)
                     .whenComplete((unused, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, target);
+                            handlePunishmentError(throwable, feedbackSender, target);
                         } else {
-                            sender.sendMessage(locale.getMessage("success.kick", playerPlaceholder(target)));
+                            sendToSender(feedbackSender, locale.getMessage("success.kick", playerPlaceholder(target)));
                         }
                     });
         }

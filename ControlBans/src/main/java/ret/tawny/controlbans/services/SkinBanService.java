@@ -14,7 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 
 /**
@@ -40,6 +42,9 @@ public class SkinBanService {
     private final SchedulerAdapter scheduler;
     private final Set<UUID> skinBanned = ConcurrentHashMap.newKeySet();
     private final File dataFile;
+    private final AtomicLong persistVersion = new AtomicLong();
+    private final Object persistFileLock = new Object();
+    private CompletableFuture<Void> lastPersist = CompletableFuture.completedFuture(null);
 
     public SkinBanService(ControlBansPlugin plugin) {
         this.plugin = plugin;
@@ -49,37 +54,43 @@ public class SkinBanService {
     }
 
     public boolean isSkinBanned(UUID uuid) {
-        return skinBanned.contains(uuid);
+        return uuid != null && skinBanned.contains(uuid);
     }
 
     public void banSkin(UUID uuid) {
+        if (uuid == null) return;
         if (skinBanned.add(uuid)) {
             saveAsync();
         }
-        Player player = Bukkit.getPlayer(uuid);
-        if (player != null && player.isOnline()) {
-            applyDefaultSkin(player);
-        }
+        applyDefaultSkin(uuid);
     }
 
     public void unbanSkin(UUID uuid) {
+        if (uuid == null) return;
         if (skinBanned.remove(uuid)) {
             saveAsync();
         }
-        Player player = Bukkit.getPlayer(uuid);
-        if (player != null && player.isOnline()) {
-            restoreSkin(player);
-        }
+        restoreSkin(uuid);
     }
 
     /**
-     * Removes the "textures" property from the player's live profile and forces a
-     * client-side respawn for all viewers so the default skin renders immediately.
-     * Must be safe to call repeatedly (join/respawn reapplication).
+     * Temporary compatibility path for callers that already have a live player.
+     * Only the immutable UUID crosses the scheduling boundary.
      */
     public void applyDefaultSkin(Player player) {
-        scheduler.runTaskForPlayer(player, () -> {
-            if (!player.isOnline()) return;
+        if (player == null) return;
+        applyDefaultSkin(player.getUniqueId());
+    }
+
+    /**
+     * Removes the "textures" property from the target's live profile. Paper
+     * re-registers the target to clients that can already see them, so the
+     * default skin renders immediately. Profile access is confined to the
+     * target's entity region.
+     */
+    public void applyDefaultSkin(UUID playerId) {
+        if (playerId == null) return;
+        scheduler.runTaskForPlayer(playerId, (Player player) -> {
             try {
                 PlayerProfile profile = player.getPlayerProfile();
                 boolean hasTextures = false;
@@ -94,69 +105,61 @@ public class SkinBanService {
                     return;
                 }
                 profile.removeProperty("textures");
+                // setPlayerProfile re-registers the target to every client that
+                // can already see them. Avoid cross-region hide/show calls:
+                // they mutate a relationship between two player entities and
+                // cannot be made region-safe by scheduling only the viewer.
                 player.setPlayerProfile(profile);
-                refreshViewers(player);
-            } catch (Throwable t) {
-                plugin.getLogger().log(Level.WARNING, "Failed to strip skin for " + player.getName(), t);
+            } catch (Throwable throwable) {
+                plugin.getLogger().log(Level.WARNING,
+                        "Failed to strip skin for " + playerId, throwable);
             }
         });
     }
 
     /**
-     * Re-fetches the player's real profile asynchronously and re-applies it, then forces
-     * a viewer refresh. Used by /unbanskin for immediate visual restore; a relog also
-     * restores the skin because the stripped profile is never persisted anywhere.
+     * Temporary compatibility path for callers that already have a live player.
+     * Only immutable identity is retained across the asynchronous profile fetch.
      */
     public void restoreSkin(Player player) {
-        scheduler.runTaskAsynchronously(() -> {
-            PlayerProfile fresh = Bukkit.createProfile(player.getUniqueId(), player.getName());
-            boolean completed;
-            try {
-                completed = fresh.complete();
-            } catch (Throwable t) {
-                completed = false;
-            }
-            final PlayerProfile finalProfile = fresh;
-            if (completed) {
-                scheduler.runTaskForPlayer(player, () -> {
-                    if (!player.isOnline()) return;
-                    try {
-                        player.setPlayerProfile(finalProfile);
-                        refreshViewers(player);
-                    } catch (Throwable t) {
-                        plugin.getLogger().log(Level.WARNING, "Failed to restore skin for " + player.getName(), t);
-                    }
-                });
-            } else {
-                // Offline mode / Mojang lookup failure — refresh anyway; relog fully restores.
-                scheduler.runTaskForPlayer(player, () -> {
-                    if (player.isOnline()) refreshViewers(player);
-                });
-            }
-        });
+        if (player == null) return;
+        restoreSkin(player.getUniqueId());
     }
 
-    /**
-     * Forces nearby viewers to see a fresh entity spawn for {@code player} so their
-     * clients re-render with the (modified) profile. Runs on the player's region thread.
-     */
-    private void refreshViewers(Player player) {
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (viewer.equals(player) || !viewer.canSee(player)) continue;
-            scheduler.runTaskForPlayer(viewer, () -> {
-                if (!viewer.isOnline() || !player.isOnline()) return;
-                try {
-                    viewer.hidePlayer(plugin, player);
-                    scheduler.runTaskForPlayer(viewer, () -> {
-                        if (viewer.isOnline() && player.isOnline()) {
-                            try {
-                                viewer.showPlayer(plugin, player);
-                            } catch (Throwable ignored) {}
+    /** Re-fetches and restores the target's real profile by immutable identity. */
+    public void restoreSkin(UUID playerId) {
+        if (playerId == null) return;
+        scheduler.runTaskForPlayer(playerId, (Player player) ->
+                restoreSkin(playerId, player.getName()));
+    }
+
+    private void restoreSkin(UUID playerId, String playerName) {
+        scheduler.callSync(() -> Bukkit.createProfile(playerId,
+                        playerName != null ? playerName : playerId.toString()))
+                .thenCompose(profile -> {
+                    CompletableFuture<PlayerProfile> completion = new CompletableFuture<>();
+                    scheduler.runTaskAsynchronously(() -> {
+                        try {
+                            profile.complete();
+                            completion.complete(profile);
+                        } catch (Throwable throwable) {
+                            plugin.getLogger().log(Level.FINE,
+                                    "Could not refresh the skin profile for " + playerId, throwable);
+                            completion.complete(null);
                         }
                     });
-                } catch (Throwable ignored) {}
-            });
-        }
+                    return completion;
+                })
+                .thenAccept(profile -> scheduler.runTaskForPlayer(playerId, (Player player) -> {
+                    if (profile != null) {
+                        try {
+                            player.setPlayerProfile(profile);
+                        } catch (Throwable throwable) {
+                            plugin.getLogger().log(Level.WARNING,
+                                    "Failed to restore skin for " + playerId, throwable);
+                        }
+                    }
+                }));
     }
 
     private void load() {
@@ -166,10 +169,11 @@ public class SkinBanService {
             for (String raw : config.getStringList(LIST_KEY)) {
                 try {
                     skinBanned.add(UUID.fromString(raw));
-                } catch (IllegalArgumentException ignored) {}
+                } catch (IllegalArgumentException ignored) {
+                }
             }
-        } catch (Throwable t) {
-            plugin.getLogger().log(Level.WARNING, "Failed to load skin bans", t);
+        } catch (Throwable throwable) {
+            plugin.getLogger().log(Level.WARNING, "Failed to load skin bans", throwable);
         }
     }
 
@@ -178,14 +182,29 @@ public class SkinBanService {
         for (UUID uuid : skinBanned) {
             snapshot.add(uuid.toString());
         }
-        scheduler.runTaskAsynchronously(() -> {
-            try {
-                YamlConfiguration config = new YamlConfiguration();
-                config.set(LIST_KEY, snapshot);
-                config.save(dataFile);
-            } catch (IOException e) {
-                plugin.getLogger().log(Level.WARNING, "Failed to save skin bans", e);
-            }
-        });
+        snapshot.sort(String::compareTo);
+        long version = persistVersion.incrementAndGet();
+
+        synchronized (persistFileLock) {
+            lastPersist = lastPersist.handle((ignored, error) -> null)
+                    .thenCompose(ignored -> scheduler.supplyAsync(() -> {
+                        if (version != persistVersion.get()) return null;
+                        try {
+                            YamlConfiguration config = new YamlConfiguration();
+                            config.set(LIST_KEY, snapshot);
+                            config.save(dataFile);
+                        } catch (IOException exception) {
+                            plugin.getLogger().log(Level.WARNING, "Failed to save skin bans", exception);
+                        }
+                        return null;
+                    }));
+        }
+    }
+
+    /** Completes after all currently queued skin-ban state has been written. */
+    public CompletableFuture<Void> flush() {
+        synchronized (persistFileLock) {
+            return lastPersist;
+        }
     }
 }

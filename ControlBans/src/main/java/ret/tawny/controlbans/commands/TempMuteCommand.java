@@ -67,14 +67,15 @@ public class TempMuteCommand extends CommandBase {
                 return true;
             }
 
+            SenderSnapshot feedbackSender = snapshotSender(sender);
             punishmentService.tempMutePlayer(targetName, duration, reason, getSenderUuid(sender), sender.getName(), silent)
                     .whenComplete((appliedDuration, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, targetName);
+                            handlePunishmentError(throwable, feedbackSender, targetName);
                         } else {
                             long shown = appliedDuration != null ? appliedDuration : duration;
                             String shownStr = shown == -1 ? "permanent" : TimeUtil.formatDuration(shown);
-                            sender.sendMessage(locale.getMessage("success.tempmute",
+                            sendToSender(feedbackSender, locale.getMessage("success.tempmute",
                                     playerPlaceholder(targetName),
                                     durationPlaceholder(shownStr)
                             ));
@@ -93,17 +94,18 @@ public class TempMuteCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         for (String target : targets) {
             final long requestedDuration = duration;
             punishmentService.tempMutePlayer(target, requestedDuration, reason, staffUuid, staffName, silent)
                     .whenComplete((appliedDuration, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, target);
+                            handlePunishmentError(throwable, feedbackSender, target);
                         } else {
                             long shown = appliedDuration != null ? appliedDuration : requestedDuration;
                             String shownStr = shown == -1 ? "permanent" : TimeUtil.formatDuration(shown);
-                            sender.sendMessage(locale.getMessage("success.tempmute",
+                            sendToSender(feedbackSender, locale.getMessage("success.tempmute",
                                     playerPlaceholder(target),
                                     durationPlaceholder(shownStr)
                             ));

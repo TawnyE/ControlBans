@@ -2,8 +2,13 @@ package ret.tawny.controlbans.util;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAccessor;
+import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,6 +26,28 @@ public class TimeUtil {
     );
 
     private static final Pattern INVALID_CHARS = Pattern.compile("[^a-z0-9\\s]", Pattern.CASE_INSENSITIVE);
+
+    /** Absolute date/time formats accepted by {@link #parseScheduleTime(String)}. */
+    private static final List<DateTimeFormatter> ABSOLUTE_FORMATTERS = List.of(
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss"),
+            DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+    );
+
+    /** "23:30" — today (or tomorrow if already past) at that wall-clock time. */
+    private static final Pattern TIME_ONLY_PATTERN = Pattern.compile("^(\\d{1,2}):(\\d{2})$");
+
+    /** "11-02 23:30" — this year, month and day. */
+    private static final Pattern MONTH_DAY_PATTERN = Pattern.compile("^(\\d{1,2})-(\\d{1,2}) (\\d{1,2}):(\\d{2})$");
+
+    /** A calendar date without a time part: "2030-01-01" or "11-02". */
+    private static final Pattern DATE_ONLY_PATTERN = Pattern.compile("^\\d{4}-\\d{1,2}-\\d{1,2}$|^\\d{1,2}-\\d{1,2}$");
+
+    /** A wall-clock time without a date part: "12:00" or "12:00:30". */
+    private static final Pattern TIME_TOKEN_PATTERN = Pattern.compile("^\\d{1,2}:\\d{2}(:\\d{2})?$");
 
     // Configurable formatter — defaults to UTC and config.yml default pattern, updated by ConfigManager
     private static volatile ZoneId configuredZone = ZoneId.of("UTC");
@@ -108,8 +135,133 @@ public class TimeUtil {
         return totalSeconds;
     }
 
-    public static String formatDuration(long seconds) {
-        if (seconds <= 0) return "permanent";
+    /** Converts seconds to milliseconds without allowing long overflow. */
+    public static long durationToMillis(long seconds) {
+        try {
+            return Math.multiplyExact(seconds, 1000L);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Duration overflow", exception);
+        }
+    }
+
+    /** Adds a duration in seconds to an epoch-millisecond timestamp safely. */
+    public static long addDuration(long epochMillis, long seconds) {
+        try {
+            return Math.addExact(epochMillis, durationToMillis(seconds));
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("Duration overflow", exception);
+        }
+    }
+
+    /**
+     * Parses a scheduled execution time into an epoch-millisecond timestamp.
+     *
+     * <p>Accepted forms:</p>
+     * <ul>
+     *     <li>{@code now} — execute immediately</li>
+     *     <li>{@code +2h} / {@code 2h} / {@code 3600} — relative to now</li>
+     *     <li>{@code 2026-11-02 23:30} / {@code 2026-11-02T23:30:15} — absolute</li>
+     *     <li>{@code 23:30} — today at that time (tomorrow if already passed)</li>
+     *     <li>{@code 11-02 23:30} — this year at that date/time</li>
+     * </ul>
+     *
+     * <p>Absolute times are interpreted in the configured server timezone.</p>
+     *
+     * @throws IllegalArgumentException when the input cannot be understood
+     */
+    public static long parseScheduleTime(String input) {
+        if (input == null || input.trim().isEmpty()) {
+            throw new IllegalArgumentException("Schedule time cannot be empty");
+        }
+
+        String trimmed = input.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+
+        if (lower.equals("now") || lower.equals("immediate")) {
+            return System.currentTimeMillis();
+        }
+
+        // Explicit relative form: "+2h"
+        if (lower.startsWith("+")) {
+            long seconds = parseDuration(trimmed.substring(1));
+            return addDuration(System.currentTimeMillis(), seconds);
+        }
+
+        // Wall-clock only: "23:30"
+        Matcher timeOnly = TIME_ONLY_PATTERN.matcher(trimmed);
+        if (timeOnly.matches()) {
+            return resolveTimeOnly(Integer.parseInt(timeOnly.group(1)), Integer.parseInt(timeOnly.group(2)));
+        }
+
+        // Month-day + time: "11-02 23:30"
+        Matcher monthDay = MONTH_DAY_PATTERN.matcher(trimmed);
+        if (monthDay.matches()) {
+            try {
+                int month = Integer.parseInt(monthDay.group(1));
+                int day = Integer.parseInt(monthDay.group(2));
+                int hour = Integer.parseInt(monthDay.group(3));
+                int minute = Integer.parseInt(monthDay.group(4));
+                LocalDateTime dateTime = LocalDate.of(LocalDate.now(configuredZone).getYear(), month, day)
+                        .atTime(hour, minute);
+                return dateTime.atZone(configuredZone).toInstant().toEpochMilli();
+            } catch (Exception e) {
+                throw new IllegalArgumentException("Invalid schedule time: " + input);
+            }
+        }
+
+        // Absolute date + time: "2026-11-02 23:30"
+        if (trimmed.contains("-") || trimmed.contains("/")) {
+            for (DateTimeFormatter formatter : ABSOLUTE_FORMATTERS) {
+                try {
+                    TemporalAccessor parsed = formatter.parse(trimmed);
+                    LocalDateTime dateTime = LocalDateTime.from(parsed);
+                    return dateTime.atZone(configuredZone).toInstant().toEpochMilli();
+                } catch (Exception ignored) {
+                    // Try the next supported format.
+                }
+            }
+            throw new IllegalArgumentException("Invalid absolute schedule time: " + input
+                    + " (expected yyyy-MM-dd HH:mm)");
+        }
+
+        // Everything else is relative to now ("2h", "30m", "3600").
+        long seconds = parseDuration(trimmed);
+        return addDuration(System.currentTimeMillis(), seconds);
+    }
+
+    /**
+     * Returns {@code true} when the token is a calendar date without a time
+     * part, e.g. {@code 2030-01-01} or {@code 11-02}.
+     *
+     * <p>Used to join an absolute date and time that arrived as two separate
+     * command arguments ({@code 2030-01-01 12:00}) back into one value.</p>
+     */
+    public static boolean looksLikeDate(String token) {
+        return token != null && DATE_ONLY_PATTERN.matcher(token.trim()).matches();
+    }
+
+    /**
+     * Returns {@code true} when the token is a wall-clock time without a date
+     * part, e.g. {@code 12:00} or {@code 12:00:30}.
+     */
+    public static boolean looksLikeTime(String token) {
+        return token != null && TIME_TOKEN_PATTERN.matcher(token.trim()).matches();
+    }
+
+    /** Resolves "HH:mm" to today in the configured zone, rolling to tomorrow when already past. */
+    private static long resolveTimeOnly(int hour, int minute) {
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            throw new IllegalArgumentException("Invalid time of day: " + hour + ":" + minute);
+        }
+        LocalDateTime now = LocalDateTime.now(configuredZone);
+        LocalDateTime target = now.toLocalDate().atTime(hour, minute);
+        if (!target.isAfter(now)) {
+            target = target.plusDays(1);
+        }
+        return target.atZone(configuredZone).toInstant().toEpochMilli();
+    }
+
+    public static String formatDuration(long seconds) {        if (seconds <= 0) return "permanent";
         // Preserve exact display for large durations: keep days as primary unit for readability,
         // but avoid Duration overflow for extreme values ( > 1e9 days still safe with Duration)
         try {

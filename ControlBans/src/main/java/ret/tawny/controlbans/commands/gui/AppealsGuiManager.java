@@ -12,6 +12,7 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.profile.PlayerProfile;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.locale.LocaleManager;
 import ret.tawny.controlbans.menus.ControlBansHolder;
@@ -22,6 +23,7 @@ import ret.tawny.controlbans.util.TimeUtil;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,10 +40,6 @@ public class AppealsGuiManager {
         this.plugin = plugin;
         this.locale = plugin.getLocaleManager();
     }
-
-    // ------------------------------------------------------------------
-    // Holders
-    // ------------------------------------------------------------------
 
     public static class AppealsListHolder extends ControlBansHolder {
         private final UUID viewerUuid;
@@ -86,79 +84,100 @@ public class AppealsGuiManager {
         public MenuType getMenuType() { return MenuType.APPEAL_DETAIL; }
     }
 
-    // ------------------------------------------------------------------
-    // List view
-    // ------------------------------------------------------------------
-
     public void openAppealsGui(Player viewer, int page) {
+        if (viewer == null) return;
+
+        UUID viewerId = viewer.getUniqueId();
         plugin.getAppealService().getAppeals().thenCompose(appeals -> {
             List<AppealService.Appeal> sorted = new ArrayList<>(appeals);
             sorted.sort(Comparator
                     .comparingInt((AppealService.Appeal a) -> AppealService.STATUS_PENDING.equalsIgnoreCase(a.status()) ? 0 : 1)
                     .thenComparing(Comparator.comparingLong(AppealService.Appeal::createdAt).reversed()));
 
-            // Resolve display names for the appellants in one async pass.
-            Map<UUID, CompletableFuture<String>> nameFutures = new HashMap<>();
-            for (AppealService.Appeal a : sorted) {
-                if (a.targetUuid() != null && !nameFutures.containsKey(a.targetUuid())) {
-                    nameFutures.put(a.targetUuid(), plugin.getStorage().getLastKnownName(a.targetUuid()));
-                }
+            Map<UUID, CompletableFuture<String>> nameFutures = new LinkedHashMap<>();
+            Map<UUID, CompletableFuture<PlayerProfile>> profileFutures = new LinkedHashMap<>();
+            for (AppealService.Appeal appeal : sorted) {
+                UUID targetUuid = appeal.targetUuid();
+                if (targetUuid == null) continue;
+                nameFutures.computeIfAbsent(targetUuid,
+                        uuid -> plugin.getStorage().getLastKnownName(uuid));
+                profileFutures.computeIfAbsent(targetUuid,
+                        uuid -> GuiContext.captureProfile(plugin, uuid, null));
             }
-            return CompletableFuture.allOf(nameFutures.values().toArray(new CompletableFuture[0]))
-                    .thenApply(v -> {
-                        Map<UUID, String> names = new HashMap<>();
-                        nameFutures.forEach((uuid, future) -> names.put(uuid, future.getNow("Unknown")));
-                        return new Object[]{sorted, names};
-                    });
-        }).thenAccept(data -> {
-            @SuppressWarnings("unchecked")
-            List<AppealService.Appeal> sorted = (List<AppealService.Appeal>) data[0];
-            @SuppressWarnings("unchecked")
-            Map<UUID, String> names = (Map<UUID, String>) data[1];
 
-            int maxPage = Math.max(1, (int) Math.ceil((double) sorted.size() / ITEMS_PER_PAGE));
-            int currentPage = Math.min(Math.max(1, page), maxPage);
+            CompletableFuture<?>[] pending = new ArrayList<CompletableFuture<?>>(nameFutures.values()).stream()
+                    .map(future -> (CompletableFuture<?>) future)
+                    .toArray(CompletableFuture<?>[]::new);
+            CompletableFuture<?>[] profilePending = profileFutures.values().stream()
+                    .map(future -> (CompletableFuture<?>) future)
+                    .toArray(CompletableFuture<?>[]::new);
+            CompletableFuture<?>[] all = new CompletableFuture<?>[pending.length + profilePending.length];
+            System.arraycopy(pending, 0, all, 0, pending.length);
+            System.arraycopy(profilePending, 0, all, pending.length, profilePending.length);
 
-            plugin.getSchedulerAdapter().runTaskForPlayer(viewer, () -> {
-                Component title = locale.getMessage("gui.appeals.title",
-                        Placeholder.unparsed("page", String.valueOf(currentPage)),
-                        Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
+            return CompletableFuture.allOf(all).thenApply(ignored -> AppealListData.of(
+                    sorted, nameFutures, profileFutures));
+        }).whenComplete((data, throwable) -> {
+            if (throwable != null) {
+                plugin.getLogger().warning("Failed to fetch appeals for GUI: " + throwable.getMessage());
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                        liveViewer.sendMessage(locale.getMessage("errors.database-error")));
+                return;
+            }
 
-                AppealsListHolder holder = new AppealsListHolder(viewer.getUniqueId(), currentPage);
-                Inventory inv = Bukkit.createInventory(holder, 54, title);
-
-                int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-                int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, sorted.size());
-
-                for (int i = startIndex; i < endIndex; i++) {
-                    AppealService.Appeal appeal = sorted.get(i);
-                    String name = appeal.targetUuid() != null ? names.getOrDefault(appeal.targetUuid(), "Unknown") : "Unknown";
-                    int slot = i - startIndex;
-                    inv.setItem(slot, createAppealItem(appeal, name));
-                    holder.setAppealAt(slot, appeal.id());
-                }
-
-                if (sorted.isEmpty()) {
-                    inv.setItem(22, createInfolessItem(Material.BARRIER, "gui.appeals.empty"));
-                }
-
-                inv.setItem(45, currentPage > 1 ? createNavItem("gui.nav-previous") : createFiller());
-                inv.setItem(53, currentPage < maxPage ? createNavItem("gui.nav-next") : createFiller());
-
-                viewer.openInventory(inv);
-            });
+            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                    showAppeals(liveViewer, page, data));
         });
     }
 
-    private ItemStack createAppealItem(AppealService.Appeal appeal, String name) {
+    private void showAppeals(Player viewer, int page, AppealListData data) {
+        List<AppealService.Appeal> sorted = data.appeals();
+        int maxPage = Math.max(1, (int) Math.ceil((double) sorted.size() / ITEMS_PER_PAGE));
+        int currentPage = Math.min(Math.max(1, page), maxPage);
+
+        Component title = locale.getMessage("gui.appeals.title",
+                Placeholder.unparsed("page", String.valueOf(currentPage)),
+                Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
+
+        AppealsListHolder holder = new AppealsListHolder(viewer.getUniqueId(), currentPage);
+        Inventory inv = Bukkit.createInventory(holder, 54, title);
+
+        int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, sorted.size());
+
+        for (int i = startIndex; i < endIndex; i++) {
+            AppealService.Appeal appeal = sorted.get(i);
+            String name = appeal.targetUuid() != null
+                    ? data.names().getOrDefault(appeal.targetUuid(), "Unknown")
+                    : "Unknown";
+            PlayerProfile profile = appeal.targetUuid() != null
+                    ? data.profiles().get(appeal.targetUuid())
+                    : null;
+            int slot = i - startIndex;
+            inv.setItem(slot, createAppealItem(appeal, name, profile));
+            holder.setAppealAt(slot, appeal.id());
+        }
+
+        if (sorted.isEmpty()) {
+            inv.setItem(22, createInfolessItem(Material.BARRIER, "gui.appeals.empty"));
+        }
+
+        inv.setItem(45, currentPage > 1 ? createNavItem("gui.nav-previous") : createFiller());
+        inv.setItem(53, currentPage < maxPage ? createNavItem("gui.nav-next") : createFiller());
+
+        viewer.openInventory(inv);
+    }
+
+    private ItemStack createAppealItem(AppealService.Appeal appeal, String name, PlayerProfile profile) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
         if (meta != null) {
-            try {
-                if (appeal.targetUuid() != null) {
-                    meta.setOwningPlayer(Bukkit.getOfflinePlayer(appeal.targetUuid()));
+            if (profile != null) {
+                try {
+                    meta.setOwnerProfile(profile);
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {}
+            }
 
             meta.displayName(locale.getMessage("gui.appeals.item-name",
                             Placeholder.unparsed("player", name))
@@ -193,40 +212,66 @@ public class AppealsGuiManager {
         return locale.getMessage("gui.appeals.status-pending");
     }
 
-    // ------------------------------------------------------------------
-    // Detail view
-    // ------------------------------------------------------------------
-
     public void openAppealDetail(Player viewer, AppealService.Appeal appeal, String appealerName, int returnPage) {
+        if (viewer == null) return;
+        openAppealDetail(viewer.getUniqueId(), appeal, appealerName, returnPage);
+    }
+
+    private void openAppealDetail(UUID viewerId,
+                                  AppealService.Appeal appeal,
+                                  String appealerName,
+                                  int returnPage) {
         CompletableFuture<Optional<Punishment>> muteFuture = appeal.targetUuid() != null
                 ? plugin.getPunishmentService().getActiveMute(appeal.targetUuid())
                 : CompletableFuture.completedFuture(Optional.empty());
+        CompletableFuture<PlayerProfile> profileFuture = appeal.targetUuid() != null
+                ? GuiContext.captureProfile(plugin, appeal.targetUuid(), appealerName)
+                : CompletableFuture.completedFuture(null);
 
-        muteFuture.thenAccept(muteOpt -> plugin.getSchedulerAdapter().runTaskForPlayer(viewer, () -> {
-            AppealDetailHolder holder = new AppealDetailHolder(viewer.getUniqueId(), appeal, appealerName, returnPage);
-            Component title = locale.getMessage("gui.appeals.detail-title",
-                    Placeholder.unparsed("player", appealerName));
-            Inventory inv = Bukkit.createInventory(holder, 36, title);
+        CompletableFuture.allOf(muteFuture, profileFuture).whenComplete((ignored, throwable) -> {
+            if (throwable != null) {
+                plugin.getLogger().warning("Failed to prepare appeal detail: " + throwable.getMessage());
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                        liveViewer.sendMessage(locale.getMessage("errors.database-error")));
+                return;
+            }
 
-            inv.setItem(11, createPersonHead(appeal.targetUuid(), appealerName));
-            inv.setItem(13, createInfoBook(appeal, muteOpt.orElse(null)));
-            inv.setItem(20, createActionItem(Material.LIME_DYE, "gui.appeals.action-approve"));
-            inv.setItem(24, createActionItem(Material.RED_DYE, "gui.appeals.action-deny"));
-            inv.setItem(18, createNavItem("gui.appeals.back"));
-
-            viewer.openInventory(inv);
-        }));
+            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                    showAppealDetail(liveViewer, appeal, appealerName, returnPage,
+                            muteFuture.join(), profileFuture.join()));
+        });
     }
 
-    private ItemStack createPersonHead(UUID uuid, String name) {
+    private void showAppealDetail(Player viewer,
+                                   AppealService.Appeal appeal,
+                                   String appealerName,
+                                   int returnPage,
+                                   Optional<Punishment> muteOpt,
+                                   PlayerProfile profile) {
+        AppealDetailHolder holder = new AppealDetailHolder(viewer.getUniqueId(), appeal, appealerName, returnPage);
+        Component title = locale.getMessage("gui.appeals.detail-title",
+                Placeholder.unparsed("player", appealerName));
+        Inventory inv = Bukkit.createInventory(holder, 36, title);
+
+        inv.setItem(11, createPersonHead(appeal.targetUuid(), appealerName, profile));
+        inv.setItem(13, createInfoBook(appeal, muteOpt.orElse(null)));
+        inv.setItem(20, createActionItem(Material.LIME_DYE, "gui.appeals.action-approve"));
+        inv.setItem(24, createActionItem(Material.RED_DYE, "gui.appeals.action-deny"));
+        inv.setItem(18, createNavItem("gui.appeals.back"));
+
+        viewer.openInventory(inv);
+    }
+
+    private ItemStack createPersonHead(UUID uuid, String name, PlayerProfile profile) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
         if (meta != null) {
-            try {
-                if (uuid != null) {
-                    meta.setOwningPlayer(Bukkit.getOfflinePlayer(uuid));
+            if (profile != null) {
+                try {
+                    meta.setOwnerProfile(profile);
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {}
+            }
             meta.displayName(locale.getMessage("gui.appeals.head-name",
                     Placeholder.unparsed("player", name)).decoration(TextDecoration.ITALIC, false));
         }
@@ -287,12 +332,9 @@ public class AppealsGuiManager {
         return lines;
     }
 
-    // ------------------------------------------------------------------
-    // Click handlers (invoked from GuiListener)
-    // ------------------------------------------------------------------
-
     public void handleListClick(Player player, AppealsListHolder holder, int slot, ItemStack item) {
         if (item == null) return;
+        UUID viewerId = player.getUniqueId();
         if (slot == 45 && item.getType() == Material.ARROW) {
             openAppealsGui(player, holder.getPage() - 1);
             return;
@@ -304,28 +346,37 @@ public class AppealsGuiManager {
         if (slot >= 0 && slot < 45 && item.getType() == Material.PLAYER_HEAD) {
             Integer appealId = holder.getAppealIdAt(slot);
             if (appealId == null) return;
-            plugin.getAppealService().getAppeals().thenAccept(appeals ->
-                    plugin.getSchedulerAdapter().runTaskForPlayer(player, () -> {
-                        AppealService.Appeal found = null;
-                        for (AppealService.Appeal a : appeals) {
-                            if (a.id() == appealId) {
-                                found = a;
-                                break;
-                            }
+            plugin.getAppealService().getAppeals().whenComplete((appeals, throwable) -> {
+                if (throwable != null) {
+                    plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                            liveViewer.sendMessage(locale.getMessage("errors.database-error")));
+                    return;
+                }
+
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) -> {
+                    AppealService.Appeal found = null;
+                    for (AppealService.Appeal appeal : appeals) {
+                        if (appeal.id() == appealId) {
+                            found = appeal;
+                            break;
                         }
-                        if (found == null) {
-                            player.sendMessage(locale.getMessage("gui.appeals.appeal-not-found"));
-                            openAppealsGui(player, holder.getPage());
-                            return;
-                        }
-                        final AppealService.Appeal appeal = found;
-                        CompletableFuture<String> nameFuture = appeal.targetUuid() != null
-                                ? plugin.getStorage().getLastKnownName(appeal.targetUuid())
-                                : CompletableFuture.completedFuture("Unknown");
-                        nameFuture.thenAccept(name ->
-                                plugin.getSchedulerAdapter().runTaskForPlayer(player, () ->
-                                        openAppealDetail(player, appeal, name != null ? name : "Unknown", holder.getPage())));
-                    }));
+                    }
+                    if (found == null) {
+                        liveViewer.sendMessage(locale.getMessage("gui.appeals.appeal-not-found"));
+                        openAppealsGui(liveViewer, holder.getPage());
+                        return;
+                    }
+
+                    AppealService.Appeal selected = found;
+                    CompletableFuture<String> nameFuture = selected.targetUuid() != null
+                            ? plugin.getStorage().getLastKnownName(selected.targetUuid())
+                            : CompletableFuture.completedFuture("Unknown");
+                    nameFuture.whenComplete((name, nameError) ->
+                            openAppealDetail(viewerId, selected,
+                                    name != null && !name.isBlank() ? name : "Unknown",
+                                    holder.getPage()));
+                });
+            });
         }
     }
 
@@ -342,38 +393,72 @@ public class AppealsGuiManager {
 
     private void review(Player staff, AppealDetailHolder holder, boolean approve) {
         AppealService.Appeal appeal = holder.getAppeal();
-        String newStatus = approve ? AppealService.STATUS_APPROVED : AppealService.STATUS_DENIED;
+        UUID staffId = staff.getUniqueId();
+        String staffName = staff.getName();
 
-        plugin.getAppealService().updateAppealStatus(appeal.id(), newStatus).thenAccept(updated ->
-                plugin.getSchedulerAdapter().runTaskForPlayer(staff, () -> {
-                    if (!updated) {
-                        staff.sendMessage(locale.getMessage("gui.appeals.appeal-not-found"));
-                        openAppealsGui(staff, holder.getReturnPage());
-                        return;
-                    }
-                    if (!approve) {
-                        staff.sendMessage(locale.getMessage("appeals.denied-staff",
-                                Placeholder.unparsed("player", holder.getAppealerName())));
-                        notifyPlayer(appeal.targetUuid(), "appeals.denied-player-notify");
-                        finishReview(staff, appeal, holder.getAppealerName(), holder.getReturnPage(), newStatus);
-                        return;
-                    }
-                    // Approve: unmute through the exact same service path /unmute uses.
-                    String targetName = holder.getAppealerName();
-                    plugin.getPunishmentService().unmutePlayer(targetName, staff.getUniqueId(), staff.getName())
-                            .whenComplete((unmuted, throwable) ->
-                                    plugin.getSchedulerAdapter().runTaskForPlayer(staff, () -> {
-                                        if (throwable != null || !Boolean.TRUE.equals(unmuted)) {
-                                            staff.sendMessage(locale.getMessage("appeals.approved-no-mute",
-                                                    Placeholder.unparsed("player", targetName)));
-                                        } else {
-                                            staff.sendMessage(locale.getMessage("appeals.approved-staff",
-                                                    Placeholder.unparsed("player", targetName)));
-                                            notifyPlayer(appeal.targetUuid(), "appeals.approved-player-notify");
-                                        }
-                                        finishReview(staff, appeal, targetName, holder.getReturnPage(), newStatus);
-                                    }));
-                }));
+        if (!approve) {
+            plugin.getAppealService().updateAppealStatus(appeal.id(), AppealService.STATUS_DENIED)
+                    .whenComplete((updated, throwable) ->
+                            plugin.getSchedulerAdapter().runTaskForPlayer(staffId, (Player liveStaff) -> {
+                                if (throwable != null || !Boolean.TRUE.equals(updated)) {
+                                    liveStaff.sendMessage(locale.getMessage("gui.appeals.appeal-not-found"));
+                                    openAppealsGui(liveStaff, holder.getReturnPage());
+                                    return;
+                                }
+                                liveStaff.sendMessage(locale.getMessage("appeals.denied-staff",
+                                        Placeholder.unparsed("player", holder.getAppealerName())));
+                                notifyPlayer(appeal.targetUuid(), "appeals.denied-player-notify");
+                                finishReview(liveStaff, appeal, holder.getAppealerName(),
+                                        holder.getReturnPage(), AppealService.STATUS_DENIED);
+                            }));
+            return;
+        }
+
+        UUID targetUuid = appeal.targetUuid();
+        CompletableFuture<Boolean> unmuteFuture;
+        if (targetUuid != null) {
+            unmuteFuture = plugin.getStorage().getLastKnownName(targetUuid).thenCompose(latestName -> {
+                String targetName = (latestName != null && !latestName.isBlank())
+                        ? latestName : holder.getAppealerName();
+                return plugin.getPunishmentService().unmutePlayer(targetName, staffId, staffName);
+            });
+        } else {
+            unmuteFuture = plugin.getPunishmentService().unmutePlayer(
+                    holder.getAppealerName(), staffId, staffName);
+        }
+
+        // Resolve the punishment first. A failed unmute must leave the appeal
+        // pending so staff can retry instead of losing it as an approved case.
+        unmuteFuture.whenComplete((unmuted, unmuteError) -> {
+            if (unmuteError != null) {
+                plugin.getSchedulerAdapter().runTaskForPlayer(staffId, (Player viewer) -> {
+                    viewer.sendMessage(locale.getMessage("errors.database-error"));
+                    openAppealDetail(viewer, appeal, holder.getAppealerName(), holder.getReturnPage());
+                });
+                return;
+            }
+
+            plugin.getAppealService().updateAppealStatus(appeal.id(), AppealService.STATUS_APPROVED)
+                    .whenComplete((updated, statusError) ->
+                            plugin.getSchedulerAdapter().runTaskForPlayer(staffId, (Player viewer) -> {
+                                if (statusError != null || !Boolean.TRUE.equals(updated)) {
+                                    viewer.sendMessage(locale.getMessage("errors.database-error"));
+                                    openAppealDetail(viewer, appeal, holder.getAppealerName(), holder.getReturnPage());
+                                    return;
+                                }
+                                String targetName = holder.getAppealerName();
+                                if (!Boolean.TRUE.equals(unmuted)) {
+                                    viewer.sendMessage(locale.getMessage("appeals.approved-no-mute",
+                                            Placeholder.unparsed("player", targetName)));
+                                } else {
+                                    viewer.sendMessage(locale.getMessage("appeals.approved-staff",
+                                            Placeholder.unparsed("player", targetName)));
+                                    notifyPlayer(appeal.targetUuid(), "appeals.approved-player-notify");
+                                }
+                                finishReview(viewer, appeal, targetName,
+                                        holder.getReturnPage(), AppealService.STATUS_APPROVED);
+                            }));
+        });
     }
 
     private void finishReview(Player staff, AppealService.Appeal appeal, String appealerName, int returnPage, String newStatus) {
@@ -384,17 +469,9 @@ public class AppealsGuiManager {
 
     private void notifyPlayer(UUID targetUuid, String localeKey) {
         if (targetUuid == null) return;
-        plugin.getSchedulerAdapter().runTask(() -> {
-            Player p = Bukkit.getPlayer(targetUuid);
-            if (p != null && p.isOnline()) {
-                p.sendMessage(locale.getMessage(localeKey));
-            }
-        });
+        plugin.getSchedulerAdapter().runTaskForPlayer(targetUuid, (Player player) ->
+                player.sendMessage(locale.getMessage(localeKey)));
     }
-
-    // ------------------------------------------------------------------
-    // Shared item helpers
-    // ------------------------------------------------------------------
 
     private ItemStack createActionItem(Material material, String nameKey) {
         ItemStack item = new ItemStack(material);
@@ -427,5 +504,28 @@ public class AppealsGuiManager {
         meta.displayName(locale.getMessage(nameKey).decoration(TextDecoration.ITALIC, false));
         item.setItemMeta(meta);
         return item;
+    }
+
+    private record AppealListData(
+            List<AppealService.Appeal> appeals,
+            Map<UUID, String> names,
+            Map<UUID, PlayerProfile> profiles
+    ) {
+        private static AppealListData of(
+                List<AppealService.Appeal> appeals,
+                Map<UUID, CompletableFuture<String>> names,
+                Map<UUID, CompletableFuture<PlayerProfile>> profiles) {
+            return new AppealListData(appeals, completedValues(names), completedValues(profiles));
+        }
+
+        private static <V> Map<UUID, V> completedValues(Map<UUID, CompletableFuture<V>> futures) {
+            Map<UUID, V> values = new HashMap<>();
+            futures.forEach((uuid, future) -> {
+                if (future.isDone() && !future.isCompletedExceptionally()) {
+                    values.put(uuid, future.join());
+                }
+            });
+            return values;
+        }
     }
 }

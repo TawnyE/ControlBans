@@ -9,6 +9,7 @@ import ret.tawny.controlbans.util.ChatUtil;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class ChatManager implements Listener {
@@ -17,6 +18,8 @@ public class ChatManager implements Listener {
     private volatile boolean locked = false;
     private volatile long slowmodeDelay = 0;
     private final Map<UUID, Long> lastMessageTime = new ConcurrentHashMap<>();
+    private final Object persistLock = new Object();
+    private CompletableFuture<Void> lastPersist = CompletableFuture.completedFuture(null);
 
     public ChatManager(ControlBansPlugin plugin) {
         this.plugin = plugin;
@@ -46,34 +49,41 @@ public class ChatManager implements Listener {
         saveState();
     }
 
-    public boolean canChat(Player player) {
-        if (player.hasPermission("controlbans.bypass.chat"))
+    /**
+     * Applies the global chat lock and slowmode to an immutable chat-session
+     * snapshot. Permission and address access must happen in the player's own
+     * Folia region before this method is called.
+     */
+    public boolean canChat(UUID playerUuid, boolean bypassChat) {
+        if (bypassChat)
             return true;
 
         if (locked) {
-            plugin.getSchedulerAdapter().runTaskForPlayer(player,
-                    () -> player.sendMessage(ChatUtil.colorize("&cGlobal chat is currently locked.")));
+            plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid,
+                    (Player player) -> player.sendMessage(
+                            ChatUtil.colorize("&cGlobal chat is currently locked.")));
             return false;
         }
 
         if (slowmodeDelay > 0) {
             long now = System.currentTimeMillis();
-            long last = lastMessageTime.getOrDefault(player.getUniqueId(), 0L);
+            long last = lastMessageTime.getOrDefault(playerUuid, 0L);
             long diff = (now - last) / 1000;
 
             if (diff < slowmodeDelay) {
-                plugin.getSchedulerAdapter().runTaskForPlayer(player, () -> player.sendMessage(
-                        ChatUtil.colorize("&cChat is in slowmode. Please wait " + (slowmodeDelay - diff) + "s.")));
+                plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, (Player player) ->
+                        player.sendMessage(ChatUtil.colorize(
+                                "&cChat is in slowmode. Please wait " + (slowmodeDelay - diff) + "s.")));
                 return false;
             }
-            lastMessageTime.put(player.getUniqueId(), now);
+            lastMessageTime.put(playerUuid, now);
         }
 
         return true;
     }
 
     private void loadState() {
-        var config = plugin.getConfig();
+        var config = plugin.getConfigManager();
         this.locked = config.getBoolean("chat-state.locked", false);
         this.slowmodeDelay = config.getLong("chat-state.slowmode-delay", 0);
     }
@@ -84,10 +94,25 @@ public class ChatManager implements Listener {
     }
 
     private void saveState() {
-        var config = plugin.getConfig();
-        config.set("chat-state.locked", locked);
-        config.set("chat-state.slowmode-delay", slowmodeDelay);
-        // saveConfig does file I/O — never run it on the main thread
-        plugin.getSchedulerAdapter().runTaskAsynchronously(plugin::saveConfig);
+        boolean lockedSnapshot = locked;
+        long delaySnapshot = slowmodeDelay;
+        synchronized (persistLock) {
+            lastPersist = lastPersist.handle((ignored, error) -> null)
+                    .thenCompose(ignored -> plugin.getConfigManager().updateValuesAsync(Map.of(
+                            "chat-state.locked", lockedSnapshot,
+                            "chat-state.slowmode-delay", delaySnapshot
+                    )));
+            lastPersist = lastPersist.exceptionally(error -> {
+                plugin.getLogger().warning("Failed to persist chat state: " + error.getMessage());
+                return null;
+            });
+        }
+    }
+
+    /** Completes after all currently queued chat state has been written. */
+    public CompletableFuture<Void> flush() {
+        synchronized (persistLock) {
+            return lastPersist;
+        }
     }
 }

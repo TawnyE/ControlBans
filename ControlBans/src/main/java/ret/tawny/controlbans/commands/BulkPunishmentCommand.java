@@ -3,10 +3,14 @@ package ret.tawny.controlbans.commands;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.listeners.ChatInputListener;
 import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.model.ScheduledPunishment;
+import ret.tawny.controlbans.util.PunishmentActions;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.*;
@@ -15,20 +19,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-public class BulkPunishmentCommand extends CommandBase {
+public class BulkPunishmentCommand extends CommandBase implements Listener {
 
     private final ChatInputListener chatInput;
     private final Map<UUID, BulkSession> sessions = new ConcurrentHashMap<>();
 
-    private static final Set<String> VALID_ACTIONS = Set.of(
-            "ban", "tempban", "mute", "tempmute", "kick", "warn",
-            "voicemute", "tempvoicemute", "ipban", "tempipban", "ipmute", "tempipmute"
-    );
+    private static final Set<String> VALID_ACTIONS = PunishmentActions.VALID_ACTIONS;
 
     public BulkPunishmentCommand(ControlBansPlugin plugin) {
         super(plugin);
         setCommand("bulkpunishment");
         this.chatInput = plugin.getChatInputListener();
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        sessions.remove(event.getPlayer().getUniqueId());
     }
 
     @Override
@@ -54,19 +61,21 @@ public class BulkPunishmentCommand extends CommandBase {
         }
 
         // Quick mode: /bulkpunish <action> [--schedule <time>] [--silent] <player1> <player2> ... / <reason>
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        UUID playerUuid = player.getUniqueId();
         if (args.length >= 2 && VALID_ACTIONS.contains(args[0].toLowerCase())) {
-            handleQuick(player, args);
+            handleQuick(player, playerUuid, feedbackSender, args);
             return true;
         }
 
         // Start guided wizard
-        BulkSession session = new BulkSession();
-        sessions.put(player.getUniqueId(), session);
-        promptAction(player);
+        BulkSession session = new BulkSession(playerUuid, player.getName());
+        sessions.put(playerUuid, session);
+        promptAction(playerUuid, feedbackSender);
         return true;
     }
 
-    private void handleQuick(Player player, String[] args) {
+    private void handleQuick(Player player, UUID playerUuid, SenderSnapshot feedbackSender, String[] args) {
         String actionName = args[0].toLowerCase();
         ScheduledPunishment.ScheduledAction action;
         PunishmentType type;
@@ -104,9 +113,18 @@ public class BulkPunishmentCommand extends CommandBase {
                 continue;
             }
             if (args[i].equalsIgnoreCase("--schedule") && i + 1 < args.length) {
+                String timeRaw = args[i + 1];
+                int consumed = 1;
+                // An absolute date arrives as two tokens ("2030-01-01" "12:00").
+                if (i + 2 < args.length
+                        && TimeUtil.looksLikeDate(timeRaw)
+                        && TimeUtil.looksLikeTime(args[i + 2])) {
+                    timeRaw = timeRaw + " " + args[i + 2];
+                    consumed = 2;
+                }
                 try {
-                    scheduleAt = System.currentTimeMillis() + TimeUtil.parseDuration(args[i + 1]) * 1000;
-                    i++;
+                    scheduleAt = TimeUtil.parseScheduleTime(timeRaw);
+                    i += consumed;
                 } catch (IllegalArgumentException e) {
                     player.sendMessage(locale.getMessage("errors.invalid-duration"));
                     return;
@@ -140,7 +158,10 @@ public class BulkPunishmentCommand extends CommandBase {
             return;
         }
 
-        boolean hasDuration = actionName.contains("temp") || actionName.equals("tempban") || actionName.equals("tempmute") || actionName.equals("tempvoicemute") || actionName.equals("tempipban") || actionName.equals("tempipmute");
+        // Every target must be a player this server actually knows. Without
+        // this check a missing "/" separator silently punished a phantom
+        // player named after the reason text.
+        boolean hasDuration = PunishmentActions.isTemporary(actionName);
 
         // Punishment duration and schedule delay are separate concepts.
         // --duration sets how long a temp punishment lasts; --schedule sets when it fires.
@@ -155,20 +176,58 @@ public class BulkPunishmentCommand extends CommandBase {
             }
         }
 
-        player.sendMessage(locale.getMessage("bulkpunish.starting",
-                Placeholder.unparsed("count", String.valueOf(targetNames.size()))));
-
         UUID staffUuid = player.getUniqueId();
         String staffName = player.getName();
 
-        if (scheduleAt > 0) {
-            scheduleBulk(player, action, type, targetNames, effectiveDuration, reason, staffUuid, staffName, silent, scheduleAt);
-        } else {
-            executeBulk(player, action, type, targetNames, effectiveDuration, reason, staffUuid, staffName, silent);
-        }
+        final long durationSeconds = effectiveDuration;
+        final long executeAt = scheduleAt;
+        final boolean isSilent = silent;
+        final List<String> requestedTargets = targetNames;
+
+        resolveValidTargets(requestedTargets).thenAccept(validTargets -> runForSender(feedbackSender, liveSender -> {
+            if (validTargets.size() != requestedTargets.size()) {
+                List<String> unknown = new ArrayList<>(requestedTargets);
+                unknown.removeAll(validTargets);
+                liveSender.sendMessage(locale.getMessage("bulkpunish.unknown-targets",
+                        Placeholder.unparsed("targets", String.join(", ", unknown))));
+                liveSender.sendMessage(locale.getMessage("bulkpunish.usage-hint"));
+                return;
+            }
+
+            if (executeAt > 0) {
+                liveSender.sendMessage(locale.getMessage("bulkpunish.scheduling-at",
+                        Placeholder.unparsed("count", String.valueOf(validTargets.size())),
+                        Placeholder.unparsed("time", TimeUtil.formatDate(executeAt))));
+                scheduleBulk(playerUuid, feedbackSender, action, type, validTargets, durationSeconds, reason, staffUuid, staffName, isSilent, executeAt);
+            } else {
+                liveSender.sendMessage(locale.getMessage("bulkpunish.starting",
+                        Placeholder.unparsed("count", String.valueOf(validTargets.size()))));
+                executeBulk(playerUuid, feedbackSender, action, type, validTargets, durationSeconds, reason, staffUuid, staffName, isSilent);
+            }
+        }));
     }
 
-    private void executeBulk(Player player, ScheduledPunishment.ScheduledAction action, PunishmentType type,
+    /**
+     * Resolves every target and keeps only the ones the server knows about.
+     */
+    private CompletableFuture<List<String>> resolveValidTargets(List<String> targetNames) {
+        var resolver = plugin.getPunishmentService().getPlayerResolver();
+        List<CompletableFuture<Boolean>> checks = targetNames.stream()
+                .map(resolver::isKnownPlayer)
+                .toList();
+
+        return CompletableFuture.allOf(checks.toArray(new CompletableFuture[0])).thenApply(v -> {
+            List<String> valid = new ArrayList<>();
+            for (int i = 0; i < targetNames.size(); i++) {
+                Boolean known = checks.get(i).join();
+                if (known != null && known) valid.add(targetNames.get(i));
+            }
+            return valid;
+        });
+    }
+
+    private void executeBulk(UUID playerUuid, SenderSnapshot feedbackSender,
+                             ScheduledPunishment.ScheduledAction action, PunishmentType type,
                              List<String> targets, long durationSeconds, String reason,
                              UUID staffUuid, String staffName, boolean silent) {
         List<CompletableFuture<?>> futures = new ArrayList<>();
@@ -191,212 +250,213 @@ public class BulkPunishmentCommand extends CommandBase {
         }
 
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                .whenComplete((v, ex) -> {
+                .whenComplete((v, ex) -> runForSender(feedbackSender, liveSender -> {
                     int success = (int) futures.stream().filter(f -> {
                         try { f.get(); return true; } catch (Exception e) { return false; }
                     }).count();
                     int failed = targets.size() - success;
-                    player.sendMessage(locale.getMessage("bulkpunish.complete",
+                    liveSender.sendMessage(locale.getMessage("bulkpunish.complete",
                             Placeholder.unparsed("success", String.valueOf(success)),
                             Placeholder.unparsed("failed", String.valueOf(failed))));
-                });
+                }));
     }
 
-    private void scheduleBulk(Player player, ScheduledPunishment.ScheduledAction action, PunishmentType type,
+    private void scheduleBulk(UUID playerUuid, SenderSnapshot feedbackSender,
+                              ScheduledPunishment.ScheduledAction action, PunishmentType type,
                               List<String> targets, long durationSeconds, String reason,
                               UUID staffUuid, String staffName, boolean silent, long executeAt) {
-        player.sendMessage(locale.getMessage("bulkpunish.scheduling",
-                Placeholder.unparsed("count", String.valueOf(targets.size()))));
         List<CompletableFuture<Void>> futures = new ArrayList<>();
+        var resolver = plugin.getPunishmentService().getPlayerResolver();
         for (String target : targets) {
-            futures.add(plugin.getScheduledService().scheduleForAction(
-                    action, type, target, durationSeconds, reason, staffUuid, staffName, silent, executeAt));
+            futures.add(resolver.getPlayerUuid(target).thenCompose(uuid ->
+                    plugin.getScheduledService().scheduleForAction(
+                            action, type, target, uuid != null ? uuid.toString() : null,
+                            durationSeconds, reason, staffUuid, staffName, silent, executeAt)));
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                .whenComplete((v, ex) -> player.sendMessage(locale.getMessage("bulkpunish.scheduled",
-                        Placeholder.unparsed("count", String.valueOf(targets.size())))));
+                .whenComplete((v, ex) -> runForSender(feedbackSender, liveSender -> {
+                    if (ex != null) {
+                        plugin.getLogger().warning("Failed to schedule bulk punishment: " + ex.getMessage());
+                        liveSender.sendMessage(locale.getMessage("bulkpunish.schedule-failed"));
+                        return;
+                    }
+                    liveSender.sendMessage(locale.getMessage("bulkpunish.scheduled",
+                            Placeholder.unparsed("count", String.valueOf(targets.size()))));
+                }));
     }
 
-    private void promptAction(Player player) {
-        player.sendMessage(locale.getMessage("bulkpunish.prompt-action"));
-        chatInput.awaitInput(player, input -> {
-            if (!VALID_ACTIONS.contains(input.toLowerCase())) {
-                player.sendMessage(locale.getMessage("bulkpunish.invalid-action"));
-                promptAction(player);
+    private void promptAction(UUID playerUuid, SenderSnapshot feedbackSender) {
+        sendToSender(feedbackSender, locale.getMessage("bulkpunish.prompt-action"));
+        chatInput.awaitInput(playerUuid, input -> {
+            String actionName = input.toLowerCase();
+            if (!VALID_ACTIONS.contains(actionName)) {
+                sendToSender(feedbackSender, locale.getMessage("bulkpunish.invalid-action"));
+                promptAction(playerUuid, feedbackSender);
                 return;
             }
-            BulkSession session = sessions.get(player.getUniqueId());
-            if (session == null) return;
-            session.actionName = input.toLowerCase();
-            session.action = mapAction(session.actionName);
-            session.type = mapActionToType(session.actionName);
-            promptTargets(player);
+            runForSender(feedbackSender, liveSender -> {
+                BulkSession session = sessions.get(playerUuid);
+                if (session == null) return;
+                if (!liveSender.hasPermission(mapActionToPermission(actionName))) {
+                    liveSender.sendMessage(locale.getMessage("errors.no-permission"));
+                    sessions.remove(playerUuid);
+                    return;
+                }
+                session.actionName = actionName;
+                session.action = mapAction(session.actionName);
+                session.type = mapActionToType(session.actionName);
+                promptTargets(playerUuid, feedbackSender);
+            });
         });
     }
 
-    private void promptTargets(Player player) {
-        player.sendMessage(locale.getMessage("bulkpunish.prompt-targets"));
-        chatInput.awaitInput(player, input -> {
-            BulkSession session = sessions.get(player.getUniqueId());
+    private void promptTargets(UUID playerUuid, SenderSnapshot feedbackSender) {
+        sendToSender(feedbackSender, locale.getMessage("bulkpunish.prompt-targets"));
+        chatInput.awaitInput(playerUuid, input -> {
+            BulkSession session = sessions.get(playerUuid);
             if (session == null) return;
             String[] names = input.split("\\s+");
             session.targetNames.addAll(Arrays.stream(names)
                     .filter(s -> !s.isEmpty())
                     .collect(Collectors.toList()));
             if (session.targetNames.isEmpty()) {
-                player.sendMessage(locale.getMessage("bulkpunish.invalid-targets"));
-                promptTargets(player);
+                sendToSender(feedbackSender, locale.getMessage("bulkpunish.invalid-targets"));
+                promptTargets(playerUuid, feedbackSender);
                 return;
             }
-            boolean needsDuration = session.actionName.contains("temp");
-            if (needsDuration) {
-                promptDuration(player);
-            } else {
-                promptReason(player);
-            }
+            // Reject names the server does not know before the wizard continues.
+            resolveValidTargets(new ArrayList<>(session.targetNames)).thenAccept(valid -> runForSender(feedbackSender, liveSender -> {
+                BulkSession current = sessions.get(playerUuid);
+                if (current == null) return;
+                if (valid.size() != current.targetNames.size()) {
+                    List<String> unknown = new ArrayList<>(current.targetNames);
+                    unknown.removeAll(valid);
+                    liveSender.sendMessage(locale.getMessage("bulkpunish.unknown-targets",
+                            Placeholder.unparsed("targets", String.join(", ", unknown))));
+                    current.targetNames.clear();
+                    current.targetNames.addAll(valid);
+                    promptTargets(playerUuid, feedbackSender);
+                    return;
+                }
+                boolean needsDuration = current.actionName.contains("temp");
+                if (needsDuration) {
+                    promptDuration(playerUuid, feedbackSender);
+                } else {
+                    promptReason(playerUuid, feedbackSender);
+                }
+            }));
         });
     }
 
-    private void promptDuration(Player player) {
-        player.sendMessage(locale.getMessage("bulkpunish.prompt-duration"));
-        chatInput.awaitInput(player, input -> {
-            BulkSession session = sessions.get(player.getUniqueId());
+    private void promptDuration(UUID playerUuid, SenderSnapshot feedbackSender) {
+        sendToSender(feedbackSender, locale.getMessage("bulkpunish.prompt-duration"));
+        chatInput.awaitInput(playerUuid, input -> {
+            BulkSession session = sessions.get(playerUuid);
             if (session == null) return;
             try {
                 session.durationSeconds = TimeUtil.parseDuration(input);
             } catch (IllegalArgumentException e) {
-                player.sendMessage(locale.getMessage("errors.invalid-duration"));
-                promptDuration(player);
+                sendToSender(feedbackSender, locale.getMessage("errors.invalid-duration"));
+                promptDuration(playerUuid, feedbackSender);
                 return;
             }
-            promptReason(player);
+            promptReason(playerUuid, feedbackSender);
         });
     }
 
-    private void promptReason(Player player) {
-        player.sendMessage(locale.getMessage("bulkpunish.prompt-reason"));
-        chatInput.awaitInput(player, input -> {
-            BulkSession session = sessions.get(player.getUniqueId());
+    private void promptReason(UUID playerUuid, SenderSnapshot feedbackSender) {
+        sendToSender(feedbackSender, locale.getMessage("bulkpunish.prompt-reason"));
+        chatInput.awaitInput(playerUuid, input -> {
+            BulkSession session = sessions.get(playerUuid);
             if (session == null) return;
             session.reason = input.equalsIgnoreCase("none") ? null : input;
-            promptSchedule(player);
+            promptSchedule(playerUuid, feedbackSender);
         });
     }
 
-    private void promptSchedule(Player player) {
-        player.sendMessage(locale.getMessage("bulkpunish.prompt-schedule"));
-        chatInput.awaitInput(player, input -> {
-            BulkSession session = sessions.get(player.getUniqueId());
+    private void promptSchedule(UUID playerUuid, SenderSnapshot feedbackSender) {
+        sendToSender(feedbackSender, locale.getMessage("bulkpunish.prompt-schedule"));
+        chatInput.awaitInput(playerUuid, input -> {
+            BulkSession session = sessions.get(playerUuid);
             if (session == null) return;
             if (input.equalsIgnoreCase("now") || input.equalsIgnoreCase("skip")) {
                 session.executeAt = -1;
             } else {
                 try {
-                    long durationSecs = TimeUtil.parseDuration(input);
-                    session.executeAt = System.currentTimeMillis() + durationSecs * 1000;
+                    session.executeAt = TimeUtil.parseScheduleTime(input);
                 } catch (IllegalArgumentException e) {
-                    player.sendMessage(locale.getMessage("errors.invalid-duration"));
-                    promptSchedule(player);
+                    sendToSender(feedbackSender, locale.getMessage("errors.invalid-duration"));
+                    promptSchedule(playerUuid, feedbackSender);
                     return;
                 }
             }
-            promptConfirm(player);
+            promptConfirm(playerUuid, feedbackSender);
         });
     }
 
-    private void promptConfirm(Player player) {
-        BulkSession session = sessions.get(player.getUniqueId());
+    private void promptConfirm(UUID playerUuid, SenderSnapshot feedbackSender) {
+        BulkSession session = sessions.get(playerUuid);
         if (session == null) return;
 
-        player.sendMessage(locale.getMessage("bulkpunish.confirm-header"));
-        player.sendMessage(locale.getMessage("bulkpunish.confirm-action",
-                Placeholder.unparsed("action", session.actionName)));
-        player.sendMessage(locale.getMessage("bulkpunish.confirm-targets",
-                Placeholder.unparsed("players", String.join(", ", session.targetNames))));
-        if (session.durationSeconds > 0) {
-            player.sendMessage(locale.getMessage("bulkpunish.confirm-duration",
-                    Placeholder.unparsed("duration", TimeUtil.formatDuration(session.durationSeconds))));
-        }
-        if (session.reason != null) {
-            player.sendMessage(locale.getMessage("bulkpunish.confirm-reason",
-                    Placeholder.unparsed("reason", session.reason)));
-        }
-        if (session.executeAt > 0) {
-            player.sendMessage(locale.getMessage("bulkpunish.confirm-schedule",
-                    Placeholder.unparsed("time", TimeUtil.formatDate(session.executeAt))));
-        } else {
-            player.sendMessage(locale.getMessage("bulkpunish.confirm-immediate"));
-        }
-
-        player.sendMessage(locale.getMessage("bulkpunish.confirm-prompt"));
-        chatInput.awaitInput(player, input -> {
-            if (input.equalsIgnoreCase("yes") || input.equalsIgnoreCase("y") || input.equalsIgnoreCase("confirm")) {
-                UUID staffUuid = player.getUniqueId();
-                String staffName = player.getName();
-                if (session.executeAt > 0) {
-                    scheduleBulk(player, session.action, session.type, session.targetNames,
-                            session.durationSeconds, session.reason, staffUuid, staffName, false, session.executeAt);
-                } else {
-                    executeBulk(player, session.action, session.type, session.targetNames,
-                            session.durationSeconds, session.reason, staffUuid, staffName, false);
-                }
-                sessions.remove(player.getUniqueId());
+        runForSender(feedbackSender, liveSender -> {
+            liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-header"));
+            liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-action",
+                    Placeholder.unparsed("action", session.actionName)));
+            liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-targets",
+                    Placeholder.unparsed("players", String.join(", ", session.targetNames))));
+            if (session.durationSeconds > 0) {
+                liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-duration",
+                        Placeholder.unparsed("duration", TimeUtil.formatDuration(session.durationSeconds))));
+            }
+            if (session.reason != null) {
+                liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-reason",
+                        Placeholder.unparsed("reason", session.reason)));
+            }
+            if (session.executeAt > 0) {
+                liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-schedule",
+                        Placeholder.unparsed("time", TimeUtil.formatDate(session.executeAt))));
             } else {
-                player.sendMessage(locale.getMessage("bulkpunish.cancelled"));
-                sessions.remove(player.getUniqueId());
+                liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-immediate"));
+            }
+            liveSender.sendMessage(locale.getMessage("bulkpunish.confirm-prompt"));
+        });
+
+        chatInput.awaitInput(playerUuid, input -> {
+            if (input.equalsIgnoreCase("yes") || input.equalsIgnoreCase("y") || input.equalsIgnoreCase("confirm")) {
+                runForSender(feedbackSender, liveSender -> {
+                    BulkSession current = sessions.get(playerUuid);
+                    if (current == null) return;
+                    if (!liveSender.hasPermission(mapActionToPermission(current.actionName))) {
+                        liveSender.sendMessage(locale.getMessage("errors.no-permission"));
+                        sessions.remove(playerUuid);
+                        return;
+                    }
+                    sessions.remove(playerUuid);
+                    if (current.executeAt > 0) {
+                        scheduleBulk(playerUuid, feedbackSender, current.action, current.type, current.targetNames,
+                                current.durationSeconds, current.reason, current.staffUuid, current.staffName, false, current.executeAt);
+                    } else {
+                        executeBulk(playerUuid, feedbackSender, current.action, current.type, current.targetNames,
+                                current.durationSeconds, current.reason, current.staffUuid, current.staffName, false);
+                    }
+                });
+            } else {
+                sendToSender(feedbackSender, locale.getMessage("bulkpunish.cancelled"));
+                sessions.remove(playerUuid);
             }
         });
     }
 
     private String mapActionToPermission(String name) {
-        return switch (name) {
-            case "ban" -> "controlbans.ban";
-            case "tempban" -> "controlbans.tempban";
-            case "mute" -> "controlbans.mute";
-            case "tempmute" -> "controlbans.tempmute";
-            case "kick" -> "controlbans.kick";
-            case "warn" -> "controlbans.warn";
-            case "voicemute" -> "controlbans.voicemute";
-            case "tempvoicemute" -> "controlbans.tempvoicemute";
-            case "ipban", "tempipban" -> "controlbans.ban.ip";
-            case "ipmute", "tempipmute" -> "controlbans.mute.ip";
-            default -> "controlbans.bulkpunish";
-        };
+        return PunishmentActions.mapActionToPermission(name);
     }
 
-    private ScheduledPunishment.ScheduledAction mapAction(String name) {        return switch (name) {
-            case "ban" -> ScheduledPunishment.ScheduledAction.BAN;
-            case "tempban" -> ScheduledPunishment.ScheduledAction.TEMPBAN;
-            case "mute" -> ScheduledPunishment.ScheduledAction.MUTE;
-            case "tempmute" -> ScheduledPunishment.ScheduledAction.TEMPMUTE;
-            case "kick" -> ScheduledPunishment.ScheduledAction.KICK;
-            case "warn" -> ScheduledPunishment.ScheduledAction.WARN;
-            case "voicemute" -> ScheduledPunishment.ScheduledAction.VOICEMUTE;
-            case "tempvoicemute" -> ScheduledPunishment.ScheduledAction.TEMPVOICEMUTE;
-            case "ipban" -> ScheduledPunishment.ScheduledAction.IPBAN;
-            case "tempipban" -> ScheduledPunishment.ScheduledAction.TEMPIPBAN;
-            case "ipmute" -> ScheduledPunishment.ScheduledAction.IPMUTE;
-            case "tempipmute" -> ScheduledPunishment.ScheduledAction.TEMPIPMUTE;
-            default -> throw new IllegalArgumentException("Unknown action: " + name);
-        };
+    private ScheduledPunishment.ScheduledAction mapAction(String name) {
+        return PunishmentActions.mapAction(name);
     }
 
     private PunishmentType mapActionToType(String name) {
-        return switch (name) {
-            case "ban" -> PunishmentType.BAN;
-            case "tempban" -> PunishmentType.TEMPBAN;
-            case "mute" -> PunishmentType.MUTE;
-            case "tempmute" -> PunishmentType.TEMPMUTE;
-            case "kick" -> PunishmentType.KICK;
-            case "warn" -> PunishmentType.WARN;
-            case "voicemute" -> PunishmentType.VOICEMUTE;
-            case "tempvoicemute" -> PunishmentType.TEMPVOICEMUTE;
-            case "ipban" -> PunishmentType.IPBAN;
-            case "tempipban" -> PunishmentType.TEMPIPBAN;
-            case "ipmute" -> PunishmentType.IPMUTE;
-            case "tempipmute" -> PunishmentType.TEMPIPMUTE;
-            default -> throw new IllegalArgumentException("Unknown action: " + name);
-        };
+        return PunishmentActions.mapActionToType(name);
     }
 
     @Override
@@ -412,6 +472,14 @@ public class BulkPunishmentCommand extends CommandBase {
     }
 
     private static class BulkSession {
+        final UUID staffUuid;
+        final String staffName;
+
+        BulkSession(UUID staffUuid, String staffName) {
+            this.staffUuid = staffUuid;
+            this.staffName = staffName;
+        }
+
         String actionName;
         ScheduledPunishment.ScheduledAction action;
         PunishmentType type;

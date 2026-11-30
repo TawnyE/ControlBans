@@ -14,10 +14,12 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.profile.PlayerProfile;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.config.ReportCategory;
 import ret.tawny.controlbans.locale.LocaleManager;
 import ret.tawny.controlbans.menus.ControlBansHolder;
+import ret.tawny.controlbans.services.PlayerResolver;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,11 +42,16 @@ public class ReportGuiManager {
     }
 
     public static class ReportHolder extends ControlBansHolder {
-        private final OfflinePlayer target;
+        private final PlayerResolver.TargetSnapshot target;
         private final UUID viewerUuid;
         private final Map<Integer, String> slotCategories = new HashMap<>();
-        public ReportHolder(UUID viewerUuid, OfflinePlayer target) { this.target = target; this.viewerUuid = viewerUuid; }
-        public OfflinePlayer getTarget() { return target; }
+
+        public ReportHolder(UUID viewerUuid, PlayerResolver.TargetSnapshot target) {
+            this.target = target;
+            this.viewerUuid = viewerUuid;
+        }
+
+        public PlayerResolver.TargetSnapshot getTarget() { return target; }
         public void setSlotCategory(int slot, String categoryId) { slotCategories.put(slot, categoryId); }
         public String getCategoryAt(int slot) { return slotCategories.get(slot); }
         @Override
@@ -53,60 +60,88 @@ public class ReportGuiManager {
         public MenuType getMenuType() { return MenuType.REPORTS; }
     }
 
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
     public void openReportMenu(Player reporter, OfflinePlayer target) {
-        plugin.getSchedulerAdapter().runTaskForPlayer(reporter, () -> {
-            Component title = locale.getMessage("gui.report-creator.title",
-                    Placeholder.unparsed("player", target.getName() != null ? target.getName() : "Unknown"));
-
-            ReportHolder holder = new ReportHolder(reporter.getUniqueId(), target);
-            Inventory inv = Bukkit.createInventory(holder, 54, title);
-
-            inv.setItem(4, createHeadInfo(target));
-
-            List<ReportCategory> categories = plugin.getConfigManager().getReportCategories();
-            int slot = 19;
-            for (ReportCategory category : categories) {
-                if (slot > 43) break;
-                inv.setItem(slot, createCategoryItem(category));
-                holder.setSlotCategory(slot, category.id());
-                slot++;
-            }
-
-            if (plugin.getConfigManager().isReportCustomReasonAllowed()) {
-                inv.setItem(49, createCustomReasonItem());
-                holder.setSlotCategory(49, CUSTOM_REASON_ID);
-            }
-
-            ItemStack filler = createFiller();
-            for (int i = 0; i < 54; i++) {
-                if (inv.getItem(i) == null) inv.setItem(i, filler);
-            }
-
-            reporter.openInventory(inv);
-        });
+        if (target == null) {
+            openReportMenu(reporter, (PlayerResolver.TargetSnapshot) null);
+            return;
+        }
+        openReportMenu(reporter, new PlayerResolver.TargetSnapshot(target.getUniqueId(), target.getName()));
     }
 
-    /**
-     * Called by GuiListener when a category item is clicked.
-     */
+    public void openReportMenu(Player reporter, PlayerResolver.TargetSnapshot target) {
+        if (reporter == null || target == null || target.uuid() == null) return;
+
+        UUID reporterId = reporter.getUniqueId();
+        GuiContext.captureTargetWithProfile(plugin, target.uuid(), target.name())
+                .whenComplete((captured, throwable) -> {
+                    if (throwable != null) {
+                        plugin.getLogger().warning("Failed to capture report target: " + throwable.getMessage());
+                        plugin.getSchedulerAdapter().runTaskForPlayer(reporterId, (Player liveReporter) ->
+                                liveReporter.sendMessage(locale.getMessage("errors.player-not-found")));
+                        return;
+                    }
+
+                    PlayerResolver.TargetSnapshot resolvedTarget = captured.target() != null
+                            ? captured.target()
+                            : target;
+                    plugin.getSchedulerAdapter().runTaskForPlayer(reporterId, (Player liveReporter) ->
+                            showReportMenu(liveReporter, resolvedTarget, captured.profile()));
+                });
+    }
+
+    private void showReportMenu(Player reporter,
+                                PlayerResolver.TargetSnapshot target,
+                                PlayerProfile profile) {
+        Component title = locale.getMessage("gui.report-creator.title",
+                Placeholder.unparsed("player", target.name()));
+
+        ReportHolder holder = new ReportHolder(reporter.getUniqueId(), target);
+        Inventory inv = Bukkit.createInventory(holder, 54, title);
+
+        inv.setItem(4, createHeadInfo(target, profile));
+
+        List<ReportCategory> categories = plugin.getConfigManager().getReportCategories();
+        int slot = 19;
+        for (ReportCategory category : categories) {
+            if (slot > 43) break;
+            inv.setItem(slot, createCategoryItem(category));
+            holder.setSlotCategory(slot, category.id());
+            slot++;
+        }
+
+        if (plugin.getConfigManager().isReportCustomReasonAllowed()) {
+            inv.setItem(49, createCustomReasonItem());
+            holder.setSlotCategory(49, CUSTOM_REASON_ID);
+        }
+
+        ItemStack filler = createFiller();
+        for (int i = 0; i < 54; i++) {
+            if (inv.getItem(i) == null) inv.setItem(i, filler);
+        }
+
+        reporter.openInventory(inv);
+    }
+
+    /** Called by GuiListener when a category item is clicked. */
     public void handleCategoryClick(Player reporter, ReportHolder holder, int slot) {
         String categoryId = holder.getCategoryAt(slot);
         if (categoryId == null) return;
 
-        OfflinePlayer target = holder.getTarget();
+        PlayerResolver.TargetSnapshot target = holder.getTarget();
         if (target == null) return;
 
-        if (target.getUniqueId().equals(reporter.getUniqueId())) {
+        if (target.uuid().equals(reporter.getUniqueId())) {
             reporter.closeInventory();
             reporter.sendMessage(locale.getMessage("report.self-report"));
             return;
         }
 
-        String targetName = target.getName() != null ? target.getName() : "Unknown";
-        UUID targetUuid = target.getUniqueId();
+        String targetName = target.name();
+        UUID targetUuid = target.uuid();
 
         if (CUSTOM_REASON_ID.equals(categoryId)) {
-            // Free-text reason, stored under the "custom" category.
             reporter.closeInventory();
             promptCustomReason(reporter, targetName, targetUuid, "custom");
             return;
@@ -118,7 +153,6 @@ public class ReportGuiManager {
         }
 
         if (plugin.getConfigManager().isReportCustomReasonAllowed() && "other".equalsIgnoreCase(category.id())) {
-            // "Other" always prompts for a free-text description.
             reporter.closeInventory();
             promptCustomReason(reporter, targetName, targetUuid, category.id());
             return;
@@ -126,26 +160,35 @@ public class ReportGuiManager {
 
         reporter.closeInventory();
         String reason = plainText(category.name());
-        submit(reporter, targetName, targetUuid, reason, category.id());
+        submit(reporter.getUniqueId(), reporter.getName(), targetName, targetUuid, reason, category.id());
     }
 
     private void promptCustomReason(Player reporter, String targetName, UUID targetUuid, String categoryId) {
+        UUID reporterId = reporter.getUniqueId();
+        String reporterName = reporter.getName();
         reporter.sendMessage(locale.getMessage("gui.report-creator.prompt-chat-message",
                 Placeholder.unparsed("player", targetName)));
         plugin.getChatInputListener().awaitInput(reporter, input -> {
-            // Note: async chat thread.
-            if (input == null || input.isBlank() || input.equalsIgnoreCase("cancel")) {
-                reporter.sendMessage(locale.getMessage("gui.report-creator.cancelled"));
-                return;
-            }
-            submit(reporter, targetName, targetUuid, input.trim(), categoryId);
+            // Async chat callback: retain only immutable identifiers.
+            plugin.getSchedulerAdapter().runTaskForPlayer(reporterId, (Player liveReporter) -> {
+                if (input == null || input.isBlank() || input.equalsIgnoreCase("cancel")) {
+                    liveReporter.sendMessage(locale.getMessage("gui.report-creator.cancelled"));
+                    return;
+                }
+                submit(reporterId, reporterName, targetName, targetUuid, input.trim(), categoryId);
+            });
         });
     }
 
-    private void submit(Player reporter, String targetName, UUID targetUuid, String reason, String categoryId) {
+    private void submit(UUID reporterId,
+                        String reporterName,
+                        String targetName,
+                        UUID targetUuid,
+                        String reason,
+                        String categoryId) {
         plugin.getReportService().submitReport(
-                reporter.getUniqueId(),
-                reporter.getName(),
+                reporterId,
+                reporterName,
                 targetName,
                 targetUuid,
                 reason,
@@ -198,16 +241,19 @@ public class ReportGuiManager {
         return item;
     }
 
-    private ItemStack createHeadInfo(OfflinePlayer target) {
+    private ItemStack createHeadInfo(PlayerResolver.TargetSnapshot target, PlayerProfile profile) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
         if (meta != null) {
-            try {
-                meta.setOwningPlayer(target);
-            } catch (Exception ignored) {}
+            if (profile != null) {
+                try {
+                    meta.setOwnerProfile(profile);
+                } catch (Exception ignored) {
+                }
+            }
 
             meta.displayName(locale.getMessage("gui.report.head.name",
-                            Placeholder.unparsed("player", target.getName() != null ? target.getName() : "Unknown"))
+                            Placeholder.unparsed("player", target.name()))
                     .decoration(TextDecoration.ITALIC, false));
 
             meta.lore(locale.getMessageList("gui.report.head.lore"));

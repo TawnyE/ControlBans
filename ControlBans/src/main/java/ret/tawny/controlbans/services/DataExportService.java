@@ -13,7 +13,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +33,13 @@ public class DataExportService {
         return t;
     });
 
+    /**
+     * Immutable snapshot used by synchronous tab completion. Filesystem
+     * discovery is performed on {@link #ioExecutor}; a tick thread never
+     * scans the exports directory.
+     */
+    private volatile List<String> exportFileNames = List.of();
+
     public DataExportService(ControlBansPlugin plugin, PunishmentService punishmentService) {
         this.plugin = plugin;
         this.punishmentService = punishmentService;
@@ -38,6 +47,7 @@ public class DataExportService {
                 .setPrettyPrinting()
                 .disableHtmlEscaping()
                 .create();
+        refreshExportFileNames();
     }
 
     public CompletableFuture<File> exportAll() {
@@ -73,7 +83,7 @@ public class DataExportService {
                     writer.beginObject();
 
                     writer.name("plugin").value("ControlBans");
-                    writer.name("version").value("4.5");
+                    writer.name("version").value(plugin.getDescription().getVersion());
                     writer.name("exportedAt").value(System.currentTimeMillis());
                     writer.name("totalRecords").value(filteredList.size());
 
@@ -89,6 +99,7 @@ public class DataExportService {
                     writer.endObject();
                 }
 
+                publishExportFileName(exportFile.getName());
                 plugin.getLogger()
                         .info("Exported " + filteredList.size() + " punishment records to " + exportFile.getName());
                 return exportFile;
@@ -169,14 +180,90 @@ public class DataExportService {
         }, ioExecutor);
     }
 
+    /**
+     * Refreshes the immutable export-name snapshot on the bounded I/O
+     * executor. The returned names are sorted and safe to retain.
+     */
+    public CompletableFuture<List<String>> refreshExportFileNames() {
+        return CompletableFuture.supplyAsync(this::scanExportFileNames, ioExecutor)
+                .thenApply(names -> {
+                    exportFileNames = List.copyOf(names);
+                    return exportFileNames;
+                });
+    }
+
+    /** The most recent immutable export-name snapshot. */
+    public List<String> listExportFileNames() {
+        return exportFileNames;
+    }
+
+    /** Lists all JSON export files in the exports directory. */
     public List<File> listExportFiles() {
         File exportDir = new File(plugin.getDataFolder(), "exports");
-        if (!exportDir.exists()) {
+        File[] files = exportDir.listFiles((dir, name) -> name.endsWith(".json"));
+        if (files == null || files.length == 0) {
             return List.of();
         }
+        return java.util.Arrays.asList(files);
+    }
 
+    /**
+     * Resolves one export file on the I/O executor. The returned path is an
+     * immutable {@link File} value and contains no live server state.
+     */
+    public CompletableFuture<Optional<File>> findExportFile(String filename) {
+        String safeName = sanitizeFilename(filename);
+        if (safeName == null) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        return CompletableFuture.supplyAsync(() -> {
+            File exportFile = new File(plugin.getDataFolder(), "exports/" + safeName);
+            return exportFile.isFile() ? Optional.of(exportFile) : Optional.empty();
+        }, ioExecutor);
+    }
+
+    /** Imports one export by its sanitized file name. */
+    public CompletableFuture<ImportResult> importFromFile(String filename) {
+        String safeName = sanitizeFilename(filename);
+        if (safeName == null) {
+            return CompletableFuture.completedFuture(
+                    new ImportResult(false, 0, 0, "Invalid export file name."));
+        }
+        return importFromFile(new File(plugin.getDataFolder(), "exports/" + safeName));
+    }
+
+    private List<String> scanExportFileNames() {
+        File exportDir = new File(plugin.getDataFolder(), "exports");
         File[] files = exportDir.listFiles((dir, name) -> name.endsWith(".json"));
-        return files != null ? List.of(files) : List.of();
+        if (files == null || files.length == 0) {
+            return List.of();
+        }
+        List<String> names = new ArrayList<>(files.length);
+        for (File file : files) {
+            names.add(file.getName());
+        }
+        names.sort(Comparator.naturalOrder());
+        return names;
+    }
+
+    private void publishExportFileName(String fileName) {
+        List<String> updated = new ArrayList<>(exportFileNames);
+        if (!updated.contains(fileName)) {
+            updated.add(fileName);
+            updated.sort(Comparator.naturalOrder());
+            exportFileNames = List.copyOf(updated);
+        }
+    }
+
+    private static String sanitizeFilename(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return null;
+        }
+        String sanitized = filename.replace("/", "").replace("\\", "");
+        if (sanitized.isBlank() || sanitized.contains("..")) {
+            return null;
+        }
+        return sanitized;
     }
 
     public void shutdown() {
@@ -206,7 +293,11 @@ public class DataExportService {
                 p.getServerOrigin(),
                 p.isSilent(),
                 p.isIpBan(),
-                p.isActive());
+                p.isActive(),
+                p.getTemplateKey(),
+                p.getOffenceId(),
+                p.getOffenceCategory(),
+                p.getEscalationTier());
     }
 
     private Punishment fromExportRecord(ExportRecord r) {
@@ -233,6 +324,10 @@ public class DataExportService {
                 .silent(r.silent)
                 .ipBan(r.ipBan)
                 .active(r.active)
+                .templateKey(r.templateKey)
+                .offenceId(r.offenceId)
+                .offenceCategory(r.offenceCategory)
+                .escalationTier(r.escalationTier)
                 .build();
     }
 
@@ -258,7 +353,11 @@ public class DataExportService {
             String serverOrigin,
             boolean silent,
             boolean ipBan,
-            boolean active) {
+            boolean active,
+            String templateKey,
+            String offenceId,
+            String offenceCategory,
+            int escalationTier) {
     }
 
     public record ImportResult(

@@ -52,14 +52,15 @@ public class BanCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         for (String target : targets) {
             punishmentService.banPlayer(target, reason, staffUuid, staffName, silent, false)
                 .whenComplete((unused, throwable) -> {
                     if (throwable != null) {
-                        handlePunishmentError(throwable, sender, target);
+                        handlePunishmentError(throwable, feedbackSender, target);
                     } else {
-                        sender.sendMessage(locale.getMessage("success.ban", playerPlaceholder(target)));
+                        sendToSender(feedbackSender, locale.getMessage("success.ban", playerPlaceholder(target)));
                     }
                 });
         }

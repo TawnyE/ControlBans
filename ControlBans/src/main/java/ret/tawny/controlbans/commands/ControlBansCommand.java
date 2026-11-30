@@ -10,8 +10,10 @@ import ret.tawny.controlbans.services.DataExportService;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -68,8 +70,15 @@ public class ControlBansCommand extends CommandBase {
             sender.sendMessage(locale.getMessage("errors.no-permission"));
             return;
         }
-        plugin.reload();
-        sender.sendMessage(locale.getMessage("success.reload"));
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        plugin.reload().whenComplete((result, throwable) -> {
+            if (throwable != null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.reload-failed",
+                        errorPlaceholder(String.valueOf(throwable.getMessage()))));
+                return;
+            }
+            sendToSender(feedbackSender, locale.getMessage("success.reload"));
+        });
     }
 
     private void handleRollback(CommandSender sender, String[] args) {
@@ -87,20 +96,29 @@ public class ControlBansCommand extends CommandBase {
         String timeStr = args[2];
         long durationMillis;
         try {
-            durationMillis = TimeUtil.parseDuration(timeStr) * 1000L;
+            durationMillis = TimeUtil.durationToMillis(TimeUtil.parseDuration(timeStr));
         } catch (IllegalArgumentException e) {
             sender.sendMessage(locale.getMessage("errors.invalid-duration"));
             return;
         }
 
-        long cutoffTime = System.currentTimeMillis() - durationMillis;
+        long cutoffTime;
+        try {
+            cutoffTime = Math.subtractExact(System.currentTimeMillis(), durationMillis);
+        } catch (ArithmeticException exception) {
+            sender.sendMessage(locale.getMessage("errors.invalid-duration"));
+            return;
+        }
         sender.sendMessage(locale.getMessage("admin.rollback.start",
                 Placeholder.unparsed("staff", staffName),
                 Placeholder.unparsed("duration", timeStr)));
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        UUID senderUuid = getSenderUuid(sender);
+        String senderName = sender.getName();
         plugin.getPunishmentService().getAllPunishments().whenComplete((punishments, throwable) -> {
             if (throwable != null) {
-                sender.sendMessage(locale.getMessage("admin.rollback.error"));
+                sendToSender(feedbackSender, locale.getMessage("admin.rollback.error"));
                 return;
             }
 
@@ -110,32 +128,61 @@ public class ControlBansCommand extends CommandBase {
                     .toList();
 
             if (toRollback.isEmpty()) {
-                sender.sendMessage(locale.getMessage("admin.rollback.none-found"));
+                sendToSender(feedbackSender, locale.getMessage("admin.rollback.none-found"));
                 return;
             }
 
-            sender.sendMessage(locale.getMessage("admin.rollback.found",
+            sendToSender(feedbackSender, locale.getMessage("admin.rollback.found",
                     Placeholder.unparsed("count", String.valueOf(toRollback.size()))));
 
-            UUID senderUuid = getSenderUuid(sender);
-            String senderName = sender.getName();
-
+            List<CompletableFuture<Boolean>> operations = new ArrayList<>();
             for (Punishment punishment : toRollback) {
+                CompletableFuture<Boolean> operation = null;
                 if (punishment.getType().isBan()) {
-                    if (punishment.isIpBan()) {
-                        plugin.getPunishmentService().unbanIp(punishment.getTargetIp(), senderUuid, senderName);
-                    } else {
-                        plugin.getPunishmentService().unbanPlayer(punishment.getTargetName(), senderUuid, senderName);
-                    }
+                    operation = punishment.isIpBan()
+                            ? plugin.getPunishmentService().unbanIp(punishment.getTargetIp(), senderUuid, senderName)
+                            : plugin.getPunishmentService().unbanPlayer(punishment.getTargetName(), senderUuid, senderName);
+                } else if (punishment.getType() == PunishmentType.IPMUTE
+                        || punishment.getType() == PunishmentType.TEMPIPMUTE) {
+                    operation = plugin.getPunishmentService().unmuteIp(
+                            punishment.getTargetIp(), senderUuid, senderName);
                 } else if (punishment.getType().isMute()) {
-                    plugin.getPunishmentService().unmutePlayer(punishment.getTargetName(), senderUuid, senderName);
-                } else if (punishment.getType() == PunishmentType.VOICEMUTE || punishment.getType() == PunishmentType.TEMPVOICEMUTE) {
-                    plugin.getPunishmentService().unVoiceMutePlayer(punishment.getTargetName(), senderUuid, senderName);
+                    operation = plugin.getPunishmentService().unmutePlayer(
+                            punishment.getTargetName(), senderUuid, senderName);
+                } else if (punishment.getType() == PunishmentType.VOICEMUTE
+                        || punishment.getType() == PunishmentType.TEMPVOICEMUTE) {
+                    operation = plugin.getPunishmentService().unVoiceMutePlayer(
+                            punishment.getTargetName(), senderUuid, senderName);
+                }
+                if (operation != null) {
+                    operations.add(operation.handle((success, error) -> {
+                        if (error != null) {
+                            plugin.getLogger().warning("Rollback failed for "
+                                    + punishment.getPunishmentId() + ": " + error.getMessage());
+                            return false;
+                        }
+                        return Boolean.TRUE.equals(success);
+                    }));
                 }
             }
 
-            sender.sendMessage(locale.getMessage("admin.rollback.success",
-                    Placeholder.unparsed("count", String.valueOf(toRollback.size()))));
+            if (operations.isEmpty()) {
+                sendToSender(feedbackSender, locale.getMessage("admin.rollback.none-found"));
+                return;
+            }
+
+            CompletableFuture.allOf(operations.toArray(new CompletableFuture[0])).thenRun(() -> {
+                long succeeded = operations.stream().filter(future -> future.join()).count();
+                long failed = operations.size() - succeeded;
+                if (failed > 0) {
+                    sendToSender(feedbackSender, locale.getMessage("admin.rollback.partial",
+                            Placeholder.unparsed("succeeded", String.valueOf(succeeded)),
+                            Placeholder.unparsed("failed", String.valueOf(failed))));
+                } else {
+                    sendToSender(feedbackSender, locale.getMessage("admin.rollback.success",
+                            Placeholder.unparsed("count", String.valueOf(succeeded))));
+                }
+            });
         });
     }
 
@@ -153,17 +200,18 @@ public class ControlBansCommand extends CommandBase {
 
         sender.sendMessage(locale.getMessage("admin.export.start"));
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         exportService.exportAll().whenComplete((file, throwable) -> {
             if (throwable != null) {
-                sender.sendMessage(locale.getMessage("admin.export.failed", Placeholder.unparsed("error", throwable.getMessage())));
+                sendToSender(feedbackSender, locale.getMessage("admin.export.failed", Placeholder.unparsed("error", throwable.getMessage())));
                 return;
             }
             if (file != null) {
-                sender.sendMessage(locale.getMessage("admin.export.success",
+                sendToSender(feedbackSender, locale.getMessage("admin.export.success",
                         Placeholder.unparsed("file", file.getName()),
                         Placeholder.unparsed("path", "plugins/ControlBans/exports/")));
             } else {
-                sender.sendMessage(locale.getMessage("admin.export.failed", Placeholder.unparsed("error", "File could not be created.")));
+                sendToSender(feedbackSender, locale.getMessage("admin.export.failed", Placeholder.unparsed("error", "File could not be created.")));
             }
         });
     }
@@ -191,32 +239,33 @@ public class ControlBansCommand extends CommandBase {
                 Placeholder.unparsed("target", target)));
         player.sendMessage(locale.getMessage("admin.database.instruction"));
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         plugin.getChatInputListener().awaitInput(player, input -> {
             if (input.equalsIgnoreCase("yes")) {
-                player.sendMessage(locale.getMessage("admin.database.clearing"));
+                sendToSender(feedbackSender, locale.getMessage("admin.database.clearing"));
                 if (clearAll) {
                     punishmentService.clearAllData().whenComplete((v, t) -> {
                         if (t != null) {
-                            player.sendMessage(locale.getMessage("admin.database.error"));
-                            t.printStackTrace();
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.error"));
+                            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to clear all punishment data", t);
                         } else {
-                            player.sendMessage(locale.getMessage("admin.database.success"));
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.success"));
                         }
                     });
                 } else {
                     punishmentService.clearPlayerData(target).whenComplete((success, t) -> {
                         if (t != null) {
-                            player.sendMessage(locale.getMessage("admin.database.error"));
-                            t.printStackTrace();
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.error"));
+                            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to clear punishment data for " + target, t);
                         } else if (success) {
-                            player.sendMessage(locale.getMessage("admin.database.player-success", Placeholder.unparsed("player", target)));
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.player-success", Placeholder.unparsed("player", target)));
                         } else {
-                            player.sendMessage(locale.getMessage("admin.database.player-not-found"));
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.player-not-found"));
                         }
                     });
                 }
             } else {
-                player.sendMessage(locale.getMessage("admin.database.cancelled"));
+                sendToSender(feedbackSender, locale.getMessage("admin.database.cancelled"));
             }
         });
     }
@@ -286,18 +335,19 @@ public class ControlBansCommand extends CommandBase {
 
         sender.sendMessage(locale.getMessage("admin.import.start", Placeholder.unparsed("file", filename)));
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         exportService.importFromFile(importFile).whenComplete((result, throwable) -> {
             if (throwable != null) {
-                sender.sendMessage(locale.getMessage("admin.import.failed", Placeholder.unparsed("error", throwable.getMessage())));
+                sendToSender(feedbackSender, locale.getMessage("admin.import.failed", Placeholder.unparsed("error", throwable.getMessage())));
                 return;
             }
             if (result.success()) {
-                sender.sendMessage(locale.getMessage("admin.import.success", Placeholder.unparsed("count", String.valueOf(result.imported()))));
+                sendToSender(feedbackSender, locale.getMessage("admin.import.success", Placeholder.unparsed("count", String.valueOf(result.imported()))));
                 if (result.failed() > 0) {
-                    sender.sendMessage(locale.getMessage("admin.import.failed-count", Placeholder.unparsed("count", String.valueOf(result.failed()))));
+                    sendToSender(feedbackSender, locale.getMessage("admin.import.failed-count", Placeholder.unparsed("count", String.valueOf(result.failed()))));
                 }
             } else {
-                sender.sendMessage(locale.getMessage("admin.import.failed", Placeholder.unparsed("error", result.message())));
+                sendToSender(feedbackSender, locale.getMessage("admin.import.failed", Placeholder.unparsed("error", result.message())));
             }
         });
     }

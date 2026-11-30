@@ -1,6 +1,7 @@
 package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 
 import java.util.List;
@@ -25,15 +26,15 @@ public class VoiceUnmuteCommand extends CommandBase {
 
         String targetName = args[0];
 
-
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         punishmentService.unVoiceMutePlayer(targetName, getSenderUuid(sender), sender.getName())
                 .whenComplete((success, throwable) -> {
                     if (throwable != null) {
-                        handlePunishmentError(throwable, sender, targetName);
-                    } else if (success) {
-                        sender.sendMessage(locale.getMessage("success.voiceunmute", playerPlaceholder(targetName)));
+                        handlePunishmentError(throwable, feedbackSender, targetName);
+                    } else if (Boolean.TRUE.equals(success)) {
+                        sendToSender(feedbackSender, locale.getMessage("success.voiceunmute", playerPlaceholder(targetName)));
                     } else {
-                        sender.sendMessage(locale.getMessage("errors.player-not-voice-muted", playerPlaceholder(targetName)));
+                        sendToSender(feedbackSender, locale.getMessage("errors.player-not-voice-muted", playerPlaceholder(targetName)));
                     }
                 });
         return true;

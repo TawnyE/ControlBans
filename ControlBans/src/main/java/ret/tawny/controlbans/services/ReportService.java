@@ -70,10 +70,7 @@ public class ReportService {
 
     public CompletableFuture<Boolean> submitReport(UUID reporterUuid, String reporterName, String targetName, UUID targetUuid, String reason, String category) {
         if (!plugin.getConfigManager().isReportEnabled()) {
-            Player p = plugin.getServer().getPlayer(reporterUuid);
-            if (p != null) {
-                p.sendMessage(plugin.getLocaleManager().getMessage("report.disabled"));
-            }
+            sendToPlayer(reporterUuid, plugin.getLocaleManager().getMessage("report.disabled"));
             return CompletableFuture.completedFuture(false);
         }
 
@@ -82,10 +79,7 @@ public class ReportService {
         long duplicateWindowMs = Math.max(0L, plugin.getConfigManager().getReportDuplicateWindowSeconds()) * 1000L;
 
         if (reporterName != null && reporterName.equalsIgnoreCase(targetName)) {
-            Player p = plugin.getServer().getPlayer(reporterUuid);
-            if (p != null) {
-                p.sendMessage(plugin.getLocaleManager().getMessage("report.self-report"));
-            }
+            sendToPlayer(reporterUuid, plugin.getLocaleManager().getMessage("report.self-report"));
             return CompletableFuture.completedFuture(false);
         }
 
@@ -100,22 +94,18 @@ public class ReportService {
         if (!allowed.get()) {
             long lastTime = lastReportTime.getOrDefault(reporterUuid, now - cooldownMs);
             long remaining = (cooldownMs - (now - lastTime)) / 1000;
-            Player p = plugin.getServer().getPlayer(reporterUuid);
-            if (p != null) {
-                p.sendMessage(plugin.getLocaleManager().getMessage("report.cooldown",
-                        net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("duration", remaining + "s")));
-            }
+            sendToPlayer(reporterUuid, plugin.getLocaleManager().getMessage("report.cooldown",
+                    net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("duration", remaining + "s")));
             return CompletableFuture.completedFuture(false);
         }
 
         return storage.getReportsByReporter(reporterUuid).thenCompose(reports -> {
             for (Report r : reports) {
                 if (r.targetName().equalsIgnoreCase(targetName) && (now - r.timestamp()) < duplicateWindowMs) {
-                    lastReportTime.remove(reporterUuid);
-                    Player p = plugin.getServer().getPlayer(reporterUuid);
-                    if (p != null) {
-                        p.sendMessage(plugin.getLocaleManager().getMessage("report.already-reported"));
-                    }
+                    // The cooldown timestamp is deliberately left untouched here.
+                    // Removing it would wipe the rate limiter, letting the reporter
+                    // submit another report the instant a duplicate is rejected.
+                    sendToPlayer(reporterUuid, plugin.getLocaleManager().getMessage("report.already-reported"));
                     return CompletableFuture.completedFuture(false);
                 }
             }
@@ -123,16 +113,18 @@ public class ReportService {
             Report report = new Report(UUID.randomUUID().toString(), reporterUuid, reporterName, targetName, targetUuid, reason, normalizeCategory(category), now, STATUS_PENDING);
             return storage.insertReport(report.id(), report.reporterUuid(), report.reporterName(), report.targetName(), report.targetUuid(), report.reason(), report.category(), report.timestamp(), report.status())
                     .thenApply(v -> {
-                        plugin.getSchedulerAdapter().runTask(() -> {
-                            notifyStaff(report);
-                            Player p = plugin.getServer().getPlayer(reporterUuid);
-                            if (p != null) {
-                                p.sendMessage(plugin.getLocaleManager().getMessage("report.submitted",
-                                        net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("player", targetName)));
-                            }
-                        });
+                        plugin.getSchedulerAdapter().runTask(() -> notifyStaff(report));
+                        sendToPlayer(reporterUuid, plugin.getLocaleManager().getMessage("report.submitted",
+                                net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("player", targetName)));
                         return true;
                     });
+        });
+    }
+
+    /** Sends feedback in the reporter's own region. */
+    private void sendToPlayer(UUID playerUuid, net.kyori.adventure.text.Component message) {
+        plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, player -> {
+            if (player.isOnline()) player.sendMessage(message);
         });
     }
 
@@ -144,9 +136,12 @@ public class ReportService {
         String perm = plugin.getConfigManager().getReportNotifyPermission();
 
         for (var player : plugin.getServer().getOnlinePlayers()) {
-            if (player.hasPermission("controlbans.alerts.receive") || player.hasPermission(perm)) {
-                player.sendMessage(message);
-            }
+            plugin.getSchedulerAdapter().runTaskForPlayer(player, online -> {
+                if (!online.isOnline()) return;
+                if (online.hasPermission("controlbans.alerts.receive") || online.hasPermission(perm)) {
+                    online.sendMessage(message);
+                }
+            });
         }
 
         try {

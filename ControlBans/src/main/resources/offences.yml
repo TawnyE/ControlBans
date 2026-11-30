@@ -1,0 +1,564 @@
+# ==============================================================================
+# CONTROLBANS — OFFENCE TAXONOMY (used by /punish)
+# ==============================================================================
+# This file defines WHAT can be punished, in which category it appears, and how
+# the punishment grows when the player has done it before.
+#
+#   categories  →  the first screen of the /punish menu
+#   offences    →  the second screen (one per category)
+#   tiers       →  the escalation ladder of a single offence
+#
+# ── HOW THE ESCALATION WORKS ──
+#   The tier is derived from the target's own history: every punishment issued
+#   for the same offence id counts as one strike. Tier 0 is the first offence,
+#   tier 1 the second, and so on. Once the ladder is exhausted the last tier
+#   repeats, so an offence never silently stops escalating.
+#
+#   "decay-days: -1"  →  use the global window from config.yml
+#                       (escalation.decay-days, default 90 = 90 days)
+#   "decay-days: 30"  →  a strike older than 30 days no longer counts
+#
+# ── ACTION FORMAT ──
+#   "<TYPE>"             permanent punishment   (e.g. "MUTE", "BAN", "KICK")
+#   "<TYPE> <duration>"  temporary punishment   (e.g. "TEMPBAN 7d")
+#
+#   Valid types: BAN, TEMPBAN, IPBAN, TEMPIPBAN, MUTE, TEMPMUTE, IPMUTE,
+#                TEMPIPMUTE, WARN, KICK, VOICEMUTE, TEMPVOICEMUTE
+#   Duration formats: 30m, 1h, 12h, 1d, 7d, 30d ...
+#
+# ── ICONS ──
+#   icon:    any Bukkit Material name. Works on every Minecraft version and in
+#            the inventory fallback GUI.
+#   sprite:  OPTIONAL. A 1.21.9+ inline texture shown next to the label in the
+#            dialog UI. Two accepted forms:
+#              "item/paper"                     → an item texture. The atlas is
+#                                                  chosen automatically for the
+#                                                  server version (items moved
+#                                                  from the blocks atlas to the
+#                                                  items atlas in 1.21.11).
+#              "minecraft:items:item/paper"     → an explicit atlas and path.
+#              "minecraft:gui:hud/heart/full"   → a GUI sprite.
+#            Older servers ignore the sprite and fall back to the Material.
+#
+#            The path must be a real vanilla texture. The plugin ships the list
+#            of every vanilla texture (vanilla-sprites.txt) and checks your path
+#            against it, so a typo like "item/juke_box" is reported in the
+#            console and corrected automatically (the jukebox texture is
+#            "block/jukebox_side").
+#
+# ── CATEGORY OPTIONS ──
+#   order:      the position of the category in the first screen. Lower numbers
+#               come first; categories with the same number keep their file order.
+#   hidden:     set to true to remove the category from the /punish menu without
+#               deleting it. Its offences stay usable through
+#               "/punish <player> <category>.<offence>".
+#   enabled:    set to false to remove the category from the plugin completely.
+#               It is neither listed nor usable.
+#   permission: an extra permission a staff member needs to open the category.
+#
+#   Adding your own section is just adding a new block under "categories:" and
+#   its offences under "offences:" — no code change needed.
+#
+# ── OFFENCE OPTIONS ──
+#   order:      the position of the offence inside its category. Lower numbers
+#               come first; offences with the same number keep their file order.
+#   hidden:     set to true to remove the offence from the /punish menu without
+#               deleting it. It stays usable through
+#               "/punish <player> <category>.<offence>" and it still counts
+#               towards the escalation ladder.
+#   enabled:    set to false to remove the offence from the plugin completely.
+#               It is neither listed nor usable and it no longer counts towards
+#               the escalation ladder.
+#   permission: an extra permission a staff member needs to use this offence.
+#
+# ── REMOVING SOMETHING FOR GOOD ──────────────────────────────────────────────
+#   Setting "enabled: false" is the easy way to switch an offence off. If you
+#   would rather delete the whole block, list it under "removed" below — the
+#   bundled default would otherwise put it back on the next start.
+#
+# ── CATEGORIES AND OFFENCES ARE MAPS, NOT LISTS ──
+#   That is deliberate. A YAML list is treated as one atomic value by the
+#   config updater, so a new offence inside a list would never reach an
+#   existing installation. Map keys are merged individually, which means new
+#   categories and offences are added to your file automatically on the next
+#   start — your own edits are never overwritten.
+#
+#   The offences are nested under their category:
+#
+#     offences:
+#       chat:            <- the category id
+#         spamming:      <- the offence id (chat.spamming)
+#           name: ...
+#
+#   Nesting is required: a "." inside a YAML key is a path separator for
+#   Bukkit, so "chat.spamming:" as a flat key would be read as a nested
+#   "chat" -> "spamming" path instead of one offence.
+#
+#   The offence id shown in the UI and stored in the database is
+#   "<category>.<offence>", e.g. "chat.spamming".
+#
+# Invalid entries are skipped with a console warning at startup — the server
+# still boots and the remaining offences keep working.
+# ==============================================================================
+
+# Categories and offences you deleted for good.
+#
+# A block you delete from this file would come back on the next start, because
+# the plugin fills in everything the bundled default has and your file does
+# not. List the deleted ids here and they stay deleted — they are never taken
+# from the default and they are removed from this file for good.
+#
+#   removed:
+#     categories:
+#       - old_category
+#     offences:
+#       - game.griefing
+#       - game.teaming
+#
+# The offence id is "<category>.<offence>", exactly as it is shown in the menu.
+removed:
+  categories: []
+  offences: []
+
+categories:
+  chat:
+    name: "<text>Chat</text>"
+    description: "<muted>Text chat offences.</muted>"
+    icon: WRITABLE_BOOK
+    sprite: "item/writable_book"
+    permission: ""
+    enabled: true
+    hidden: false
+    order: 0
+
+  voice:
+    name: "<text>Voice chat</text>"
+    description: "<muted>Voice chat offences.</muted>"
+    icon: JUKEBOX
+    sprite: "block/jukebox_side"
+    permission: ""
+    enabled: true
+    hidden: false
+    order: 1
+
+  game:
+    name: "<text>Game</text>"
+    description: "<muted>Gameplay offences.</muted>"
+    icon: DIAMOND_SWORD
+    sprite: "item/diamond_sword"
+    permission: ""
+    enabled: true
+    hidden: false
+    order: 2
+
+  misc:
+    name: "<text>Misc</text>"
+    description: "<muted>Everything else.</muted>"
+    icon: BOOK
+    sprite: "item/book"
+    permission: ""
+    enabled: true
+    hidden: false
+    order: 3
+
+offences:
+  # ── CHAT ──────────────────────────────────────────────────────────────────
+  chat:
+    spamming:
+      name: "<text>Spamming</text>"
+      description: "<muted>Flooding the chat.</muted>"
+      icon: ORANGE_CANDLE
+      sprite: "item/orange_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 0
+      reason: "Spamming"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPMUTE 1h"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPMUTE 12h"]
+        - tier: 2
+          label: "Serious offence"
+          actions: ["TEMPMUTE 7d"]
+        - tier: 3
+          label: "Persistent offence"
+          actions: ["TEMPBAN 30d"]
+
+    advertising:
+      name: "<text>Advertising</text>"
+      description: "<muted>Advertising another server or service.</muted>"
+      icon: PAPER
+      sprite: "item/paper"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 1
+      reason: "Advertising"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPMUTE 7d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 14d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    harassment:
+      name: "<text>Harassment</text>"
+      description: "<muted>Bullying or targeting another player.</muted>"
+      icon: PURPLE_CANDLE
+      sprite: "item/purple_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 2
+      reason: "Harassment"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPMUTE 3d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 7d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    hatespeech:
+      name: "<text>Harassment / Hate speech</text>"
+      description: "<muted>Slurs or hate speech in chat.</muted>"
+      icon: RED_CANDLE
+      sprite: "item/red_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 3
+      reason: "Hate speech"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["MUTE"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["BAN"]
+
+    toxicity:
+      name: "<text>Toxic behaviour</text>"
+      description: "<muted>Being rude or hostile to other players.</muted>"
+      icon: REDSTONE
+      sprite: "item/redstone"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 4
+      reason: "Toxicity"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["WARN"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPMUTE 12h"]
+        - tier: 2
+          label: "Serious offence"
+          actions: ["TEMPMUTE 7d"]
+        - tier: 3
+          label: "Persistent offence"
+          actions: ["TEMPBAN 14d"]
+
+    filter-bypass:
+      name: "<text>Filter bypass</text>"
+      description: "<muted>Evading the chat filter.</muted>"
+      icon: HOPPER
+      sprite: "item/hopper"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 5
+      reason: "Filter bypass"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPMUTE 7d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 7d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    malicious-links:
+      name: "<text>Malicious links</text>"
+      description: "<muted>Sharing links to malware or phishing sites.</muted>"
+      icon: COBWEB
+      sprite: "block/cobweb"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 6
+      reason: "Malicious links"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPMUTE 12h"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 7d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    excessive-caps:
+      name: "<text>Excessive caps</text>"
+      description: "<muted>SHOUTING in chat.</muted>"
+      icon: YELLOW_DYE
+      sprite: "item/yellow_dye"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 7
+      reason: "Excessive caps"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["WARN"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPMUTE 1h"]
+        - tier: 2
+          label: "Serious offence"
+          actions: ["TEMPMUTE 12h"]
+
+    impersonation:
+      name: "<text>Impersonation</text>"
+      description: "<muted>Pretending to be staff or another player.</muted>"
+      icon: NAME_TAG
+      sprite: "item/name_tag"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 8
+      reason: "Impersonation"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["WARN"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 14d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+  # ── VOICE ─────────────────────────────────────────────────────────────────
+  voice:
+    spamming:
+      name: "<text>Spamming</text>"
+      description: "<muted>Flooding voice chat.</muted>"
+      icon: ORANGE_CANDLE
+      sprite: "item/orange_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 0
+      reason: "Spamming (voice)"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPVOICEMUTE 1h"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPVOICEMUTE 12h"]
+        - tier: 2
+          label: "Serious offence"
+          actions: ["TEMPVOICEMUTE 7d"]
+        - tier: 3
+          label: "Persistent offence"
+          actions: ["TEMPBAN 30d"]
+
+    harassment:
+      name: "<text>Harassment</text>"
+      description: "<muted>Bullying or targeting another player in voice.</muted>"
+      icon: PURPLE_CANDLE
+      sprite: "item/purple_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 1
+      reason: "Harassment (voice)"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPVOICEMUTE 3d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 7d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    toxicity:
+      name: "<text>Toxic behaviour</text>"
+      description: "<muted>Being rude or hostile in voice chat.</muted>"
+      icon: REDSTONE
+      sprite: "item/redstone"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 2
+      reason: "Toxicity (voice)"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["WARN"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPVOICEMUTE 12h"]
+        - tier: 2
+          label: "Serious offence"
+          actions: ["TEMPVOICEMUTE 7d"]
+        - tier: 3
+          label: "Persistent offence"
+          actions: ["TEMPBAN 14d"]
+
+    hatespeech:
+      name: "<text>Harassment / Hate speech</text>"
+      description: "<muted>Slurs or hate speech in voice chat.</muted>"
+      icon: RED_CANDLE
+      sprite: "item/red_candle"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 3
+      reason: "Hate speech (voice)"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["VOICEMUTE"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["BAN"]
+
+  # ── GAME ──────────────────────────────────────────────────────────────────
+  game:
+    cheating:
+      name: "<text>Cheating / X-ray</text>"
+      description: "<muted>Unfair modifications (killaura, fly, x-ray).</muted>"
+      icon: DIAMOND_SWORD
+      sprite: "item/diamond_sword"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 0
+      reason: "Cheating"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["TEMPBAN 30d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["BAN"]
+
+    griefing:
+      name: "<text>Griefing</text>"
+      description: "<muted>Destroying or stealing other players' builds.</muted>"
+      icon: TNT
+      sprite: "block/tnt_side"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 1
+      reason: "Griefing"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["KICK", "TEMPBAN 7d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 30d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+    exploit:
+      name: "<text>Exploiting</text>"
+      description: "<muted>Abusing bugs or duping items.</muted>"
+      icon: COMMAND_BLOCK
+      sprite: "block/command_block_front"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 2
+      reason: "Exploiting"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["KICK", "TEMPBAN 30d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["BAN"]
+
+    teaming:
+      name: "<text>Teaming</text>"
+      description: "<muted>Teaming in solo game modes.</muted>"
+      icon: LEAD
+      sprite: "item/lead"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 3
+      reason: "Teaming"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["WARN", "TEMPBAN 3d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 14d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]
+
+  # ── MISC ──────────────────────────────────────────────────────────────────
+  misc:
+    ban-evasion:
+      name: "<text>Ban evasion</text>"
+      description: "<muted>Evading an active punishment with alts.</muted>"
+      icon: BARRIER
+      sprite: "item/barrier"
+      permission: "controlbans.mod"
+      enabled: true
+      hidden: false
+      order: 0
+      reason: "Ban evasion"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["BAN"]
+
+    inappropriate-skin:
+      name: "<text>Inappropriate content</text>"
+      description: "<muted>Offensive or explicit skin.</muted>"
+      icon: PAINTING
+      sprite: "item/painting"
+      permission: ""
+      enabled: true
+      hidden: false
+      order: 1
+      reason: "Inappropriate skin"
+      tiers:
+        - tier: 0
+          label: "First offence"
+          actions: ["KICK", "TEMPBAN 1d"]
+        - tier: 1
+          label: "Repeat offence"
+          actions: ["TEMPBAN 7d"]
+        - tier: 2
+          label: "Persistent offence"
+          actions: ["BAN"]

@@ -1,9 +1,9 @@
 package ret.tawny.controlbans.storage.dao;
 
-import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.model.Punishment;
 import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.model.ScheduledPunishment;
+import ret.tawny.controlbans.util.IpUtil;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -11,48 +11,52 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.logging.Level;
-import java.util.stream.Collectors;
 
 public class PunishmentDao {
 
     private static final java.util.logging.Logger LOGGER = java.util.logging.Logger.getLogger("ControlBans-DAO");
 
+    private static final long MULTI_ACTION_DEDUP_WINDOW_MS = 10_000L;
+
     public void insertBan(Connection connection, Punishment punishment) throws SQLException {
         recordHistory(connection, punishment.getTargetUuid(), punishment.getTargetName(), punishment.getTargetIp());
-        String sql = "INSERT INTO controlbans_bans (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, template, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_bans (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, template, name, offence_id, offence_category, escalation_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             setPunishmentParams(stmt, punishment);
             stmt.setString(13, punishment.getTemplateKey());
             stmt.setString(14, punishment.getTargetName());
+            setOffenceParams(stmt, punishment, 15);
             stmt.executeUpdate();
         }
     }
 
     public void insertMute(Connection connection, Punishment punishment) throws SQLException {
         recordHistory(connection, punishment.getTargetUuid(), punishment.getTargetName(), punishment.getTargetIp());
-        String sql = "INSERT INTO controlbans_mutes (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, template, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_mutes (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, template, name, offence_id, offence_category, escalation_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             setPunishmentParams(stmt, punishment);
             stmt.setString(13, punishment.getTemplateKey());
             stmt.setString(14, punishment.getTargetName());
+            setOffenceParams(stmt, punishment, 15);
             stmt.executeUpdate();
         }
     }
 
     public void insertWarning(Connection connection, Punishment punishment) throws SQLException {
         recordHistory(connection, punishment.getTargetUuid(), punishment.getTargetName(), punishment.getTargetIp());
-        String sql = "INSERT INTO controlbans_warnings (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, warned, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_warnings (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, ipban, active, warned, template, offence_id, offence_category, escalation_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             setPunishmentParams(stmt, punishment);
             stmt.setBoolean(13, true);
             stmt.setString(14, punishment.getTemplateKey());
+            setOffenceParams(stmt, punishment, 15);
             stmt.executeUpdate();
         }
     }
 
     public void insertKick(Connection connection, Punishment punishment) throws SQLException {
         recordHistory(connection, punishment.getTargetUuid(), punishment.getTargetName(), punishment.getTargetIp());
-        String sql = "INSERT INTO controlbans_kicks (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, server_origin, silent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_kicks (punishment_id, uuid, ip, reason, banned_by_uuid, banned_by_name, time, server_origin, silent, template, offence_id, offence_category, escalation_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setString(1, punishment.getPunishmentId());
             stmt.setString(2, punishment.getTargetUuid().toString());
@@ -63,13 +67,15 @@ public class PunishmentDao {
             stmt.setLong(7, punishment.getCreatedTime());
             stmt.setString(8, punishment.getServerOrigin());
             stmt.setBoolean(9, punishment.isSilent());
+            stmt.setString(10, punishment.getTemplateKey());
+            setOffenceParams(stmt, punishment, 11);
             stmt.executeUpdate();
         }
     }
 
     public void insertVoiceMute(Connection connection, Punishment punishment) throws SQLException {
         recordHistory(connection, punishment.getTargetUuid(), punishment.getTargetName(), null);
-        String sql = "INSERT INTO controlbans_voicemutes (punishment_id, uuid, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_voicemutes (punishment_id, uuid, reason, banned_by_uuid, banned_by_name, time, until, server_origin, silent, active, template, offence_id, offence_category, escalation_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setString(1, punishment.getPunishmentId());
             stmt.setString(2, punishment.getTargetUuid().toString());
@@ -81,20 +87,63 @@ public class PunishmentDao {
             stmt.setString(8, punishment.getServerOrigin());
             stmt.setBoolean(9, punishment.isSilent());
             stmt.setBoolean(10, punishment.isActive());
+            stmt.setString(11, punishment.getTemplateKey());
+            setOffenceParams(stmt, punishment, 12);
             stmt.executeUpdate();
         }
     }
 
+    /** Writes offence_id, offence_category and escalation_tier starting at {@code offset}. */
+    private void setOffenceParams(PreparedStatement stmt, Punishment p, int offset) throws SQLException {
+        stmt.setString(offset, p.getOffenceId());
+        stmt.setString(offset + 1, p.getOffenceCategory());
+        stmt.setInt(offset + 2, p.getEscalationTier());
+    }
+
     public void recordHistory(Connection connection, UUID uuid, String name, String ip) {
         if (uuid == null || name == null || name.equalsIgnoreCase("unknown")) return;
-        // Never store placeholder IPs — they poison alt graphs and getLastIp lookups.
-        if (ip == null || ip.isBlank() || ip.equals("0.0.0.0")) return;
-        // IP-ban rows store name=<ip>; don't pollute the name index with IPs.
-        if (name.matches("^([0-9]{1,3}\\.){3}[0-9]{1,3}$")) return;
+        // IP-ban rows store name=<ip-or-cidr>; don't pollute the name index.
+        if (IpUtil.isIpOrCidr(name)) return;
 
-        String targetIp = ip;
+        // Never store placeholder IPs — they poison alt graphs and getLastIp lookups.
+        // Store NULL instead so offline punishments and stealth accounts still retain
+        // a valid uuid <-> name mapping without creating fake IP links.
+        String targetIp = (ip == null || ip.isBlank() || ip.equals("0.0.0.0")) ? null : ip;
         String uuidStr = uuid.toString();
         long now = System.currentTimeMillis();
+
+        if (targetIp == null) {
+            try {
+                Integer existingId = null;
+                try (PreparedStatement find = connection.prepareStatement(
+                        "SELECT id FROM controlbans_history WHERE uuid = ? ORDER BY date DESC, id DESC LIMIT 1")) {
+                    find.setString(1, uuidStr);
+                    try (ResultSet rs = find.executeQuery()) {
+                        if (rs.next()) existingId = rs.getInt(1);
+                    }
+                }
+                if (existingId != null) {
+                    try (PreparedStatement update = connection.prepareStatement(
+                            "UPDATE controlbans_history SET date = ?, name = ? WHERE id = ?")) {
+                        update.setLong(1, now);
+                        update.setString(2, name);
+                        update.setInt(3, existingId);
+                        update.executeUpdate();
+                    }
+                } else {
+                    try (PreparedStatement insert = connection.prepareStatement(
+                            "INSERT INTO controlbans_history (date, name, uuid, ip) VALUES (?, ?, ?, NULL)")) {
+                        insert.setLong(1, now);
+                        insert.setString(2, name);
+                        insert.setString(3, uuidStr);
+                        insert.executeUpdate();
+                    }
+                }
+            } catch (SQLException e) {
+                LOGGER.log(Level.WARNING, "Failed to record namelist history for uuid=" + uuidStr + " name=" + name, e);
+            }
+            return;
+        }
 
         String updateSql = "UPDATE controlbans_history SET date = ?, name = ? WHERE uuid = ? AND ip = ?";
         try (PreparedStatement update = connection.prepareStatement(updateSql)) {
@@ -133,7 +182,8 @@ public class PunishmentDao {
 
     public List<String> getNamesStartingWith(Connection connection, String prefix) throws SQLException {
         List<String> names = new ArrayList<>();
-        String sql = "SELECT DISTINCT name FROM controlbans_history WHERE name LIKE ? ESCAPE '\\' ORDER BY date DESC LIMIT 10";
+        String sql = "SELECT name, MAX(date) AS latest_date FROM controlbans_history "
+                + "WHERE name LIKE ? ESCAPE '\\' GROUP BY name ORDER BY latest_date DESC LIMIT 10";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             String escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
             stmt.setString(1, escaped + "%");
@@ -218,10 +268,14 @@ public class PunishmentDao {
             }
 
             try (ResultSet rs = stmt.executeQuery()) {
+                Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
                 if (rs.next()) {
                     String typeStr = rs.getString("type_ref");
                     PunishmentType type = resolveTypeFromString(typeStr);
-                    return Optional.of(createPunishmentFromResultSet(rs, type));
+                    if ("KICK".equals(typeStr) || "WARN".equals(typeStr)) {
+                        return Optional.of(createPunishmentFromResultSet(rs, type));
+                    }
+                    return Optional.of(parsePunishment(rs, columns, type));
                 }
             }
         }
@@ -253,7 +307,7 @@ public class PunishmentDao {
         try {
             return PunishmentType.valueOf(typeStr.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            LOGGER.log(Level.WARNING, "Unknown type_ref discriminator '" + typeStr + "' â€” defaulting to BAN.", e);
+            LOGGER.log(Level.WARNING, "Unknown type_ref discriminator '" + typeStr + "' — defaulting to BAN.", e);
             return PunishmentType.BAN;
         }
     }
@@ -299,15 +353,7 @@ public class PunishmentDao {
     }
 
     public Optional<Punishment> getActiveIpBan(Connection connection, String ip) throws SQLException {
-        String sql = "SELECT * FROM controlbans_bans WHERE ip = ? AND active = TRUE AND ipban = TRUE AND (until <= 0 OR until > ?) ORDER BY time DESC LIMIT 1";
-        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setString(1, ip);
-            stmt.setLong(2, System.currentTimeMillis());
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) return Optional.of(createPunishmentFromResultSet(rs, PunishmentType.IPBAN));
-            }
-        }
-        return Optional.empty();
+        return findMatchingIpPunishment(connection, "controlbans_bans", PunishmentType.IPBAN, ip);
     }
 
     public Optional<Punishment> getActiveIpBanById(Connection connection, String punishmentId) throws SQLException {
@@ -316,7 +362,8 @@ public class PunishmentDao {
             stmt.setString(1, punishmentId);
             stmt.setLong(2, System.currentTimeMillis());
             try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) return Optional.of(createPunishmentFromResultSet(rs, PunishmentType.IPBAN));
+                Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
+                if (rs.next()) return Optional.of(parsePunishment(rs, columns, PunishmentType.IPBAN));
             }
         }
         return Optional.empty();
@@ -351,16 +398,89 @@ public class PunishmentDao {
     }
 
     public Optional<Punishment> getActiveIpMute(Connection connection, String ip) throws SQLException {
-        String sql = "SELECT * FROM controlbans_mutes WHERE ip = ? AND active = TRUE AND ipban = TRUE AND (until <= 0 OR until > ?) ORDER BY time DESC LIMIT 1";
+        return findMatchingIpPunishment(connection, "controlbans_mutes", PunishmentType.IPMUTE, ip);
+    }
+
+    /**
+     * Finds the most specific active exact-IP or CIDR punishment matching the
+     * supplied address. Matching is performed in Java so the same bitmask
+     * semantics work on SQLite, MySQL, MariaDB and PostgreSQL.
+     */
+    private Optional<Punishment> findMatchingIpPunishment(Connection connection,
+                                                            String table,
+                                                            PunishmentType defaultType,
+                                                            String candidate) throws SQLException {
+        String sql = "SELECT * FROM " + table
+                + " WHERE active = TRUE AND ipban = TRUE AND (until <= 0 OR until > ?)"
+                + " ORDER BY time DESC";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setString(1, ip);
-            stmt.setLong(2, System.currentTimeMillis());
+            stmt.setLong(1, System.currentTimeMillis());
             try (ResultSet rs = stmt.executeQuery()) {
                 Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
-                if (rs.next()) return Optional.of(parsePunishment(rs, columns, PunishmentType.IPMUTE));
+                Punishment bestMatch = null;
+                int bestSpecificity = -1;
+                while (rs.next()) {
+                    String storedPattern = rs.getString("ip");
+                    if (storedPattern == null || !IpUtil.matches(storedPattern, candidate)) continue;
+
+                    Punishment punishment = parsePunishment(rs, columns, defaultType);
+                    int specificity = IpUtil.matchSpecificity(storedPattern);
+                    if (specificity > bestSpecificity) {
+                        bestMatch = punishment;
+                        bestSpecificity = specificity;
+                    }
+                }
+                return Optional.ofNullable(bestMatch);
             }
         }
-        return Optional.empty();
+    }
+
+    public List<Punishment> getActiveBans(Connection connection) throws SQLException {
+        List<Punishment> bans = new ArrayList<>();
+        String sql = "SELECT t.*, COALESCE(h.name, t.name) as target_name FROM controlbans_bans t"
+                + LATEST_HISTORY_JOIN_SQL
+                + " WHERE t.active = TRUE AND (t.until <= 0 OR t.until > ?) ORDER BY t.time DESC";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, System.currentTimeMillis());
+            try (ResultSet rs = stmt.executeQuery()) {
+                Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
+                while (rs.next()) {
+                    bans.add(parsePunishment(rs, columns, PunishmentType.BAN));
+                }
+            }
+        }
+        return bans;
+    }
+
+    public List<Punishment> getActiveMutes(Connection connection) throws SQLException {
+        List<Punishment> mutes = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        String mutesSql = "SELECT t.*, COALESCE(h.name, t.name) as target_name FROM controlbans_mutes t"
+                + LATEST_HISTORY_JOIN_SQL
+                + " WHERE t.active = TRUE AND (t.until <= 0 OR t.until > ?) ORDER BY t.time DESC";
+        try (PreparedStatement stmt = connection.prepareStatement(mutesSql)) {
+            stmt.setLong(1, now);
+            try (ResultSet rs = stmt.executeQuery()) {
+                Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
+                while (rs.next()) {
+                    mutes.add(parsePunishment(rs, columns, PunishmentType.MUTE));
+                }
+            }
+        }
+        String voiceSql = "SELECT t.*, h.name as target_name FROM controlbans_voicemutes t"
+                + LATEST_HISTORY_JOIN_SQL
+                + " WHERE t.active = TRUE AND (t.until <= 0 OR t.until > ?) ORDER BY t.time DESC";
+        try (PreparedStatement stmt = connection.prepareStatement(voiceSql)) {
+            stmt.setLong(1, now);
+            try (ResultSet rs = stmt.executeQuery()) {
+                Set<String> columns = PunishmentQueryBuilder.columnNames(rs);
+                while (rs.next()) {
+                    mutes.add(parsePunishment(rs, columns, PunishmentType.VOICEMUTE));
+                }
+            }
+        }
+        mutes.sort((a, b) -> Long.compare(b.getCreatedTime(), a.getCreatedTime()));
+        return mutes;
     }
 
     public void removeBan(Connection connection, UUID uuid, UUID removedBy, String removedByName) throws SQLException {
@@ -439,6 +559,25 @@ public class PunishmentDao {
         return null;
     }
 
+    /** Case-insensitive name lookup — player names are stored with their original casing. */
+    public UUID getUuidByNameIgnoreCase(Connection connection, String name) throws SQLException {
+        String sql = "SELECT uuid FROM controlbans_history WHERE LOWER(name) = LOWER(?) ORDER BY date DESC LIMIT 1";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setString(1, name);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    String raw = rs.getString("uuid");
+                    try {
+                        return UUID.fromString(raw);
+                    } catch (IllegalArgumentException ignored) {
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     public void clearAllData(Connection connection) throws SQLException {
         boolean oldAuto = connection.getAutoCommit();
         try {
@@ -465,27 +604,37 @@ public class PunishmentDao {
         }
     }
 
+    private Set<String> getKnownNames(Connection connection, UUID uuid) throws SQLException {
+        Set<String> names = new LinkedHashSet<>();
+        String uuidStr = uuid.toString();
+        for (String table : new String[]{"controlbans_history", "controlbans_bans"}) {
+            String sql = "SELECT DISTINCT name FROM " + table + " WHERE uuid = ? AND name IS NOT NULL";
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                stmt.setString(1, uuidStr);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        if (name != null && !name.isEmpty()) {
+                            names.add(name);
+                        }
+                    }
+                }
+            }
+        }
+        return names;
+    }
+
     public void clearPlayerData(Connection connection, UUID uuid) throws SQLException {
         String uuidStr = uuid.toString();
         boolean oldAuto = connection.getAutoCommit();
-        // Resolve the last known name BEFORE deleting history (needed for report cleanup).
-        String lastName = null;
-        try (PreparedStatement stmt = connection.prepareStatement("SELECT name FROM controlbans_history WHERE uuid = ? ORDER BY date DESC LIMIT 1")) {
-            stmt.setString(1, uuidStr);
-            try (java.sql.ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) lastName = rs.getString(1);
-            }
-        } catch (SQLException ignored) {}
-        if (lastName == null) {
-            try (PreparedStatement stmt = connection.prepareStatement("SELECT target_name FROM controlbans_bans WHERE uuid = ? ORDER BY time DESC LIMIT 1")) {
-                stmt.setString(1, uuidStr);
-                try (java.sql.ResultSet rs = stmt.executeQuery()) {
-                    if (rs.next()) lastName = rs.getString(1);
-                }
-            } catch (SQLException ignored) {}
-        }
         try {
             connection.setAutoCommit(false);
+
+            // Names must be resolved before history is removed. Legacy reports
+            // and schedules have no target UUID, so every known name matters.
+            Set<String> knownNames = getKnownNames(connection, uuid);
+            removeScheduledForTarget(connection, uuid);
+
             String[] tables = { "controlbans_bans", "controlbans_mutes", "controlbans_warnings", "controlbans_kicks", "controlbans_voicemutes", "controlbans_history" };
             for (String table : tables) {
                 try (PreparedStatement stmt = connection.prepareStatement("DELETE FROM " + table + " WHERE uuid = ?")) {
@@ -501,19 +650,24 @@ public class PunishmentDao {
                 stmt.setString(1, uuidStr);
                 stmt.executeUpdate();
             }
-            // Reports reference by name, not UUID — remove both reporter and target rows.
-            if (lastName != null) {
-                try (PreparedStatement stmt = connection.prepareStatement("DELETE FROM controlbans_reports WHERE reporter_uuid = ? OR target_name = ?")) {
-                    stmt.setString(1, uuidStr);
-                    stmt.setString(2, lastName);
-                    stmt.executeUpdate();
-                } catch (SQLException ignored) {}
-            } else {
-                try (PreparedStatement stmt = connection.prepareStatement("DELETE FROM controlbans_reports WHERE reporter_uuid = ?")) {
-                    stmt.setString(1, uuidStr);
-                    stmt.executeUpdate();
-                } catch (SQLException ignored) {}
+
+            StringBuilder reportSql = new StringBuilder(
+                    "DELETE FROM controlbans_reports WHERE reporter_uuid = ? OR target_uuid = ?");
+            if (!knownNames.isEmpty()) {
+                reportSql.append(" OR (target_uuid IS NULL AND target_name IN (")
+                        .append(String.join(", ", Collections.nCopies(knownNames.size(), "?")))
+                        .append("))");
             }
+            try (PreparedStatement stmt = connection.prepareStatement(reportSql.toString())) {
+                stmt.setString(1, uuidStr);
+                stmt.setString(2, uuidStr);
+                int parameter = 3;
+                for (String name : knownNames) {
+                    stmt.setString(parameter++, name);
+                }
+                stmt.executeUpdate();
+            }
+
             connection.commit();
         } catch (SQLException e) {
             try { connection.rollback(); } catch (SQLException ignored) {}
@@ -639,6 +793,18 @@ public class PunishmentDao {
         return 0;
     }
 
+    public long getOldestAppealTime(Connection connection, UUID uuid, long sinceTimestamp) throws SQLException {
+        String sql = "SELECT created_at FROM controlbans_appeals WHERE target_uuid = ? AND created_at >= ? ORDER BY created_at ASC LIMIT 1";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setString(1, uuid.toString());
+            stmt.setLong(2, sinceTimestamp);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) return rs.getLong("created_at");
+            }
+        }
+        return 0L;
+    }
+
     private Punishment createPunishmentFromResultSet(ResultSet rs, PunishmentType type) throws SQLException {
         String staffUuidStr = rs.getString("banned_by_uuid");
         UUID staffUuid = null;
@@ -667,27 +833,136 @@ public class PunishmentDao {
 
         // Elite: union queries always project these columns via COMMON_COLS/KICK_COLS/VOICEMUTE_COLS,
         // so direct column access avoids per-row hasColumn metadata scans (3000+ scans per history fetch)
-        try { String tn = rs.getString("target_name"); builder.targetName(tn != null ? tn : "Unknown"); } catch (SQLException e) { builder.targetName("Unknown"); }
+        String resolvedName = null;
+        try { resolvedName = rs.getString("target_name"); } catch (SQLException ignored) {}
+        if (resolvedName == null) {
+            try { resolvedName = rs.getString("name"); } catch (SQLException ignored) {}
+        }
+        builder.targetName(resolvedName != null ? resolvedName : "Unknown");
         try { builder.targetIp(rs.getString("ip")); } catch (SQLException ignored) {}
         try { builder.active(rs.getBoolean("active")); } catch (SQLException ignored) { builder.active(true); }
         try { builder.ipBan(rs.getBoolean("ipban")); } catch (SQLException ignored) {}
         try { builder.templateKey(rs.getString("template")); } catch (SQLException ignored) {}
+        try { builder.offenceId(rs.getString("offence_id")); } catch (SQLException ignored) {}
+        try { builder.offenceCategory(rs.getString("offence_category")); } catch (SQLException ignored) {}
+        try { builder.escalationTier(rs.getInt("escalation_tier")); } catch (SQLException ignored) {}
         long until;
         try { until = rs.getLong("until"); if (rs.wasNull()) until = -1; } catch (SQLException e) { until = -1; }
         builder.expiryTime(until);
         return builder.build();
     }
 
-    // Column sets are computed per query execution via PunishmentQueryBuilder.columnNames()
-    // and threaded through the row mappers.
+    /** Every table that stores punishment rows. */
+    private static final String[] PUNISHMENT_TABLES = {
+            "controlbans_bans", "controlbans_mutes", "controlbans_warnings",
+            "controlbans_kicks", "controlbans_voicemutes"
+    };
 
-    private static final String LATEST_HISTORY_JOIN_SQL =
-            " LEFT JOIN (SELECT uuid, MAX(id) AS id FROM controlbans_history GROUP BY uuid) hh ON hh.uuid = t.uuid" +
-            " LEFT JOIN controlbans_history h ON h.id = hh.id";
+    private record OffenceIncidentRow(String table, long time, String offenceId, int tier) {}
 
+    /**
+     * Counts how often the given player committed an offence.
+     *
+     * <p>A single offence tier can issue multiple punishments across tables
+     * (for example KICK + TEMPBAN). Those companion rows share the same offence,
+     * tier, and burst window across distinct tables, so they are collapsed into
+     * one strike instead of double-counting.</p>
+     *
+     * @param uuid       the target player
+     * @param offenceIds the offence ids to count (a single id, or every id of a category)
+     * @param sinceMs    only punishments created at or after this timestamp count
+     * @return the number of distinct offence incidents
+     */
+    public int countOffences(Connection connection, UUID uuid, Collection<String> offenceIds, long sinceMs) throws SQLException {
+        if (uuid == null || offenceIds == null || offenceIds.isEmpty()) {
+            return 0;
+        }
+        List<String> ids = offenceIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return 0;
+        }
+
+        String placeholders = String.join(", ", Collections.nCopies(ids.size(), "?"));
+        List<Object> params = new ArrayList<>();
+        params.add(uuid.toString());
+        params.add(sinceMs);
+        params.addAll(ids);
+
+        List<OffenceIncidentRow> rows = new ArrayList<>();
+        for (String table : PUNISHMENT_TABLES) {
+            String sql = "SELECT time, offence_id, escalation_tier FROM " + table
+                    + " WHERE uuid = ? AND time >= ? AND offence_id IN (" + placeholders + ")";
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                for (int i = 0; i < params.size(); i++) {
+                    stmt.setObject(i + 1, params.get(i));
+                }
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        String oid = rs.getString("offence_id");
+                        rows.add(new OffenceIncidentRow(
+                                table,
+                                rs.getLong("time"),
+                                oid != null ? oid.toLowerCase(Locale.ROOT) : "",
+                                rs.getInt("escalation_tier")));
+                    }
+                }
+            }
+        }
+
+        if (rows.isEmpty()) return 0;
+
+        rows.sort(Comparator.comparingLong(OffenceIncidentRow::time));
+
+        int total = 0;
+        List<List<OffenceIncidentRow>> openIncidents = new ArrayList<>();
+        for (OffenceIncidentRow row : rows) {
+            boolean merged = false;
+            for (int i = openIncidents.size() - 1; i >= 0; i--) {
+                List<OffenceIncidentRow> group = openIncidents.get(i);
+                OffenceIncidentRow anchor = group.get(0);
+                if (row.time() - anchor.time() > MULTI_ACTION_DEDUP_WINDOW_MS) {
+                    break;
+                }
+                if (anchor.offenceId().equals(row.offenceId()) && anchor.tier() == row.tier()) {
+                    boolean sameTable = false;
+                    for (OffenceIncidentRow member : group) {
+                        if (member.table().equals(row.table())) {
+                            sameTable = true;
+                            break;
+                        }
+                    }
+                    if (!sameTable) {
+                        group.add(row);
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+            if (!merged) {
+                List<OffenceIncidentRow> group = new ArrayList<>();
+                group.add(row);
+                openIncidents.add(group);
+                total++;
+            }
+        }
+        return total;
+    }
+
+    // The join is shared with PunishmentQueryBuilder so every query uses the
+    // exact same definition instead of a drifting copy.
+    private static final String LATEST_HISTORY_JOIN_SQL = PunishmentQueryBuilder.latestHistoryJoin();
+
+    /**
+     * Returns the complete punishment dataset. Callers that only need a bounded
+     * view must use a limited query instead of silently truncating exports or
+     * administrative rollback operations.
+     */
     public List<Punishment> getAllPunishments(Connection connection) throws SQLException {
         List<Punishment> punishments = new ArrayList<>();
-        try (PreparedStatement stmt = connection.prepareStatement("SELECT t.*, h.name as target_name FROM controlbans_bans t" + LATEST_HISTORY_JOIN_SQL + " ORDER BY t.time DESC")) {
+        try (PreparedStatement stmt = connection.prepareStatement("SELECT t.*, COALESCE(h.name, t.name) as target_name FROM controlbans_bans t" + LATEST_HISTORY_JOIN_SQL + " ORDER BY t.time DESC")) {
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     long until = rs.getLong("until");
@@ -704,7 +979,7 @@ public class PunishmentDao {
                 }
             }
         }
-        try (PreparedStatement stmt = connection.prepareStatement("SELECT t.*, h.name as target_name FROM controlbans_mutes t" + LATEST_HISTORY_JOIN_SQL + " ORDER BY t.time DESC")) {
+        try (PreparedStatement stmt = connection.prepareStatement("SELECT t.*, COALESCE(h.name, t.name) as target_name FROM controlbans_mutes t" + LATEST_HISTORY_JOIN_SQL + " ORDER BY t.time DESC")) {
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     long until = rs.getLong("until");
@@ -886,21 +1161,22 @@ public class PunishmentDao {
     }
 
     public void insertScheduled(Connection connection, ScheduledPunishment s) throws SQLException {
-        String sql = "INSERT INTO controlbans_scheduled (schedule_id, action, type, target_name, target_ip, duration_seconds, reason, staff_uuid, staff_name, execute_at, created_at, silent, server_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO controlbans_scheduled (schedule_id, action, type, target_name, target_uuid, target_ip, duration_seconds, reason, staff_uuid, staff_name, execute_at, created_at, silent, server_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
             stmt.setString(1, s.scheduleId());
             stmt.setString(2, s.action().name());
             stmt.setString(3, s.type().name());
             stmt.setString(4, s.targetName());
-            stmt.setString(5, s.targetIp());
-            stmt.setLong(6, s.durationSeconds());
-            stmt.setString(7, s.reason());
-            stmt.setString(8, s.staffUuid());
-            stmt.setString(9, s.staffName());
-            stmt.setLong(10, s.executeAt());
-            stmt.setLong(11, s.createdAt());
-            stmt.setBoolean(12, s.silent());
-            stmt.setString(13, s.serverOrigin());
+            stmt.setString(5, s.targetUuid());
+            stmt.setString(6, s.targetIp());
+            stmt.setLong(7, s.durationSeconds());
+            stmt.setString(8, s.reason());
+            stmt.setString(9, s.staffUuid());
+            stmt.setString(10, s.staffName());
+            stmt.setLong(11, s.executeAt());
+            stmt.setLong(12, s.createdAt());
+            stmt.setBoolean(13, s.silent());
+            stmt.setString(14, s.serverOrigin());
             stmt.executeUpdate();
         }
     }
@@ -943,6 +1219,49 @@ public class PunishmentDao {
         return result;
     }
 
+    /**
+     * Claims a due row with one conditional UPDATE. The database, rather than
+     * an in-memory read/check, decides which backend wins the claim.
+     */
+    public boolean claimScheduled(Connection connection, String scheduleId, String claimedBy,
+                                  long now, long claimUntil) throws SQLException {
+        String sql = "UPDATE controlbans_scheduled SET claimed_by = ?, claim_until = ? "
+                + "WHERE schedule_id = ? AND execute_at <= ? "
+                + "AND (claimed_by IS NULL OR claim_until IS NULL OR claim_until <= ? OR claimed_by = ?)";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setString(1, claimedBy);
+            stmt.setLong(2, claimUntil);
+            stmt.setString(3, scheduleId);
+            stmt.setLong(4, now);
+            stmt.setLong(5, now);
+            stmt.setString(6, claimedBy);
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
+    /** Releases only the caller's claim and persists the retry time for every backend. */
+    public boolean releaseScheduled(Connection connection, String scheduleId, String claimedBy,
+                                    long retryAt) throws SQLException {
+        String sql = "UPDATE controlbans_scheduled SET claimed_by = NULL, claim_until = NULL, execute_at = ? "
+                + "WHERE schedule_id = ? AND claimed_by = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setLong(1, retryAt);
+            stmt.setString(2, scheduleId);
+            stmt.setString(3, claimedBy);
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
+    /** Deletes only the caller's claim, never a row reclaimed by another backend. */
+    public boolean removeClaimedScheduled(Connection connection, String scheduleId, String claimedBy) throws SQLException {
+        String sql = "DELETE FROM controlbans_scheduled WHERE schedule_id = ? AND claimed_by = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setString(1, scheduleId);
+            stmt.setString(2, claimedBy);
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
     public void removeScheduled(Connection connection, String scheduleId) throws SQLException {
         String sql = "DELETE FROM controlbans_scheduled WHERE schedule_id = ?";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
@@ -952,17 +1271,25 @@ public class PunishmentDao {
     }
 
     public void removeScheduledForTarget(Connection connection, UUID targetUuid) throws SQLException {
-        // Schema note: controlbans_scheduled has no target_uuid column and no uuid-based
-        // deletion method exists, so deletion resolves the target's last known name and
-        // removes by name. Adding a uuid column would be a schema migration — intentionally
-        // not done here (minimal-touch fix).
-        String targetName = getLastKnownName(connection, targetUuid);
-        if (targetName == null || targetName.isEmpty()) {
+        // Delete by UUID — names are not unique (a player may have renamed), so
+        // only legacy rows without a target UUID may use the name fallback.
+        String uuidSql = "DELETE FROM controlbans_scheduled WHERE target_uuid = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(uuidSql)) {
+            stmt.setString(1, targetUuid.toString());
+            stmt.executeUpdate();
+        }
+
+        Set<String> knownNames = getKnownNames(connection, targetUuid);
+        if (knownNames.isEmpty()) {
             return;
         }
-        String sql = "DELETE FROM controlbans_scheduled WHERE target_name = ?";
+        String sql = "DELETE FROM controlbans_scheduled WHERE target_uuid IS NULL AND target_name IN ("
+                + String.join(", ", Collections.nCopies(knownNames.size(), "?")) + ")";
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setString(1, targetName);
+            int parameter = 1;
+            for (String name : knownNames) {
+                stmt.setString(parameter++, name);
+            }
             stmt.executeUpdate();
         }
     }
@@ -973,6 +1300,7 @@ public class PunishmentDao {
                 ScheduledPunishment.ScheduledAction.valueOf(rs.getString("action")),
                 PunishmentType.valueOf(rs.getString("type")),
                 rs.getString("target_name"),
+                rs.getString("target_uuid"),
                 rs.getString("target_ip"),
                 rs.getLong("duration_seconds"),
                 rs.getString("reason"),

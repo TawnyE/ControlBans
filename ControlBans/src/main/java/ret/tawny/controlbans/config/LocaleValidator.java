@@ -108,6 +108,14 @@ public class LocaleValidator {
     }
 
     private static void collectKeys(ConfigurationSection reference, ConfigurationSection target, String path, Set<String> missingKeys) {
+        if (target == null) {
+            for (String key : reference.getKeys(true)) {
+                if (!reference.isConfigurationSection(key)) {
+                    missingKeys.add(path.isEmpty() ? key : path + "." + key);
+                }
+            }
+            return;
+        }
         for (String key : reference.getKeys(true)) {
             if (reference.isConfigurationSection(key)) {
                 continue; // Skip sections, handled recursively

@@ -1,5 +1,7 @@
 package ret.tawny.controlbans;
 
+import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import ret.tawny.controlbans.api.ApiPunishment;
 import ret.tawny.controlbans.api.ApiReport;
 import ret.tawny.controlbans.api.ControlBans;
@@ -71,51 +73,113 @@ final class ApiProvider implements ControlBans {
     public CompletableFuture<ApiPunishment> ban(UUID uuid, String targetName, String reason,
                                                 Duration duration, String operator) {
         String staffName = operator != null ? operator : "Console";
-        CompletableFuture<?> issued = duration == null
-                ? punishmentService.banPlayer(targetName, reason, null, staffName, false, false)
-                : punishmentService.tempBanPlayer(targetName, duration.getSeconds(), reason, null, staffName, false, false);
-        return issued.thenCompose(v -> punishmentService.getActiveBan(uuid).thenApply(opt ->
-                opt.map(this::toApi).orElseThrow(() -> new IllegalStateException("Ban applied but could not be re-read"))));
+        return resolveTarget(uuid, targetName).thenCompose(resolvedName -> {
+            CompletableFuture<?> issued = duration == null
+                    ? punishmentService.banPlayer(resolvedName, reason, null, staffName, false, false)
+                    : punishmentService.tempBanPlayer(resolvedName, duration.getSeconds(), reason, null, staffName, false, false);
+            return issued.thenCompose(v -> punishmentService.getActiveBan(uuid).thenApply(opt ->
+                    opt.map(this::toApi).orElseThrow(() -> new IllegalStateException("Ban applied but could not be re-read"))));
+        });
     }
 
     @Override
     public CompletableFuture<ApiPunishment> mute(UUID uuid, String targetName, String reason,
                                                  Duration duration, String operator) {
         String staffName = operator != null ? operator : "Console";
-        CompletableFuture<?> issued = duration == null
-                ? punishmentService.mutePlayer(targetName, reason, null, staffName, false)
-                : punishmentService.tempMutePlayer(targetName, duration.getSeconds(), reason, null, staffName, false);
-        return issued.thenCompose(v -> punishmentService.getActiveMute(uuid).thenApply(opt ->
-                opt.map(this::toApi).orElseThrow(() -> new IllegalStateException("Mute applied but could not be re-read"))));
+        return resolveTarget(uuid, targetName).thenCompose(resolvedName -> {
+            CompletableFuture<?> issued = duration == null
+                    ? punishmentService.mutePlayer(resolvedName, reason, null, staffName, false)
+                    : punishmentService.tempMutePlayer(resolvedName, duration.getSeconds(), reason, null, staffName, false);
+            return issued.thenCompose(v -> punishmentService.getActiveMute(uuid).thenApply(opt ->
+                    opt.map(this::toApi).orElseThrow(() -> new IllegalStateException("Mute applied but could not be re-read"))));
+        });
     }
 
     @Override
     public CompletableFuture<ApiPunishment> kick(UUID uuid, String targetName, String reason, String operator) {
         String staffName = operator != null ? operator : "Console";
-        return punishmentService.kickPlayer(targetName, reason, null, staffName, false)
-                .thenCompose(v -> latestOfType(uuid, PunishmentType.KICK));
+        return resolveTarget(uuid, targetName).thenCompose(resolvedName ->
+                punishmentService.kickPlayer(resolvedName, reason, null, staffName, false)
+                        .thenCompose(v -> latestOfType(uuid, PunishmentType.KICK)));
     }
 
     @Override
     public CompletableFuture<ApiPunishment> warn(UUID uuid, String targetName, String reason, String operator) {
         String staffName = operator != null ? operator : "Console";
-        return punishmentService.warnPlayer(targetName, reason, null, staffName, false)
-                .thenCompose(v -> latestOfType(uuid, PunishmentType.WARN));
+        return resolveTarget(uuid, targetName).thenCompose(resolvedName ->
+                punishmentService.warnPlayer(resolvedName, reason, null, staffName, false)
+                        .thenCompose(v -> latestOfType(uuid, PunishmentType.WARN)));
+    }
+
+    /**
+     * Resolves the punishment target and verifies that the supplied UUID really
+     * belongs to that name. Without this check a name/UUID mismatch would
+     * silently punish a different player than the caller asked for.
+     */
+    private CompletableFuture<String> resolveTarget(UUID uuid, String targetName) {
+        if (targetName == null || targetName.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Target name is required"));
+        }
+        if (uuid == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Target UUID is required"));
+        }
+        return punishmentService.getPlayerResolver().getPlayerUuid(targetName).thenCompose(resolved -> {
+            if (resolved == null) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException("Player not found"));
+            }
+            if (!uuid.equals(resolved)) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException(
+                        "Name '" + targetName + "' belongs to a different player than the supplied UUID"));
+            }
+            return CompletableFuture.completedFuture(targetName);
+        });
     }
 
     @Override
     public CompletableFuture<Boolean> unban(UUID uuid) {
+        if (uuid == null) return CompletableFuture.completedFuture(false);
         return storage.getLastKnownName(uuid).thenCompose(name -> {
-            if (name == null) return CompletableFuture.completedFuture(false);
-            return punishmentService.unbanPlayer(name, null, "Console");
+            if (name != null && !name.isBlank()) {
+                return punishmentService.unbanPlayer(name, null, "Console");
+            }
+            return punishmentService.getActiveBan(uuid).thenCompose(banOpt -> {
+                if (banOpt.isPresent() && banOpt.get().getTargetName() != null && !banOpt.get().getTargetName().isBlank()) {
+                    return punishmentService.unbanPlayer(banOpt.get().getTargetName(), null, "Console");
+                }
+                return plugin.getSchedulerAdapter().callSync(() -> {
+                    OfflinePlayer offline = Bukkit.getOfflinePlayer(uuid);
+                    return offline.getName();
+                }).thenCompose(offlineName -> {
+                    if (offlineName != null && !offlineName.isBlank()) {
+                        return punishmentService.unbanPlayer(offlineName, null, "Console");
+                    }
+                    return CompletableFuture.completedFuture(false);
+                });
+            });
         });
     }
 
     @Override
     public CompletableFuture<Boolean> unmute(UUID uuid) {
+        if (uuid == null) return CompletableFuture.completedFuture(false);
         return storage.getLastKnownName(uuid).thenCompose(name -> {
-            if (name == null) return CompletableFuture.completedFuture(false);
-            return punishmentService.unmutePlayer(name, null, "Console");
+            if (name != null && !name.isBlank()) {
+                return punishmentService.unmutePlayer(name, null, "Console");
+            }
+            return punishmentService.getActiveMute(uuid).thenCompose(muteOpt -> {
+                if (muteOpt.isPresent() && muteOpt.get().getTargetName() != null && !muteOpt.get().getTargetName().isBlank()) {
+                    return punishmentService.unmutePlayer(muteOpt.get().getTargetName(), null, "Console");
+                }
+                return plugin.getSchedulerAdapter().callSync(() -> {
+                    OfflinePlayer offline = Bukkit.getOfflinePlayer(uuid);
+                    return offline.getName();
+                }).thenCompose(offlineName -> {
+                    if (offlineName != null && !offlineName.isBlank()) {
+                        return punishmentService.unmutePlayer(offlineName, null, "Console");
+                    }
+                    return CompletableFuture.completedFuture(false);
+                });
+            });
         });
     }
 
@@ -135,7 +199,7 @@ final class ApiProvider implements ControlBans {
     }
 
     private CompletableFuture<ApiPunishment> latestOfType(UUID uuid, PunishmentType type) {
-        return punishmentService.getPunishmentHistory(uuid, 50).thenApply(list -> {
+        return storage.getPunishmentHistory(uuid, 50).thenApply(list -> {
             long newest = -1L;
             Punishment best = null;
             for (Punishment p : list) {
@@ -162,6 +226,6 @@ final class ApiProvider implements ControlBans {
                 p.getCreatedTime(),
                 p.getExpiryTime(),
                 p.isSilent(),
-                p.isActive());
+                p.isActive() && !p.isExpired());
     }
 }

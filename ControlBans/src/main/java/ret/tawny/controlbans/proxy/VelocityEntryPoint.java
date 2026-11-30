@@ -23,7 +23,7 @@ import java.util.Locale;
 @Plugin(
         id = "controlbans",
         name = "ControlBans",
-        version = "6.3-hf1",
+        version = "6.6",
         authors = {"Tawny"}
 )
 public class VelocityEntryPoint {
@@ -75,7 +75,9 @@ public class VelocityEntryPoint {
                 case "KICK_PLAYER" -> handleKick(json);
                 case "BROADCAST" -> handleBroadcast(json);
                 case "STAFF_ALERT" -> handleStaffAlert(json);
+                case "PLAYER_MESSAGE" -> handlePlayerMessage(json);
                 case "INVALIDATE_CACHE" -> handleCacheInvalidation(json, sourceConnection, event.getData());
+                case "INVALIDATE_IP_CACHE" -> handleIpCacheInvalidation(json, sourceConnection, event.getData());
                 default -> handled = false;
             }
             if (handled) {
@@ -113,9 +115,27 @@ public class VelocityEntryPoint {
                 .forEach(player -> player.sendMessage(component));
     }
 
+    private void handlePlayerMessage(JsonObject json) {
+        if (!json.has("playerUuid") || !json.has("message")) return;
+        try {
+            java.util.UUID playerId = java.util.UUID.fromString(json.get("playerUuid").getAsString());
+            Component component = LegacyComponentSerializer.legacySection()
+                    .deserialize(json.get("message").getAsString());
+            server.getPlayer(playerId).ifPresent(player -> player.sendMessage(component));
+        } catch (IllegalArgumentException ignored) {}
+    }
+
     private void handleCacheInvalidation(JsonObject json, ServerConnection sourceConnection, byte[] originalData) {
         if (!json.has("playerUuid")) return;
+        forwardToOtherBackends(sourceConnection, originalData);
+    }
 
+    private void handleIpCacheInvalidation(JsonObject json, ServerConnection sourceConnection, byte[] originalData) {
+        if (!json.has("ip")) return;
+        forwardToOtherBackends(sourceConnection, originalData);
+    }
+
+    private void forwardToOtherBackends(ServerConnection sourceConnection, byte[] originalData) {
         for (RegisteredServer registeredServer : server.getAllServers()) {
             if (registeredServer.getServerInfo().equals(sourceConnection.getServerInfo())) {
                 continue;

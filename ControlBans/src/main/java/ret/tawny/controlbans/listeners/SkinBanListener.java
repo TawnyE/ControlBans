@@ -1,12 +1,13 @@
 package ret.tawny.controlbans.listeners;
 
-import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.services.SkinBanService;
+
+import java.util.UUID;
 
 /**
  * Re-applies the default-skin strip while a skin ban is active. A fresh profile (with the
@@ -25,18 +26,20 @@ public class SkinBanListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        Player player = event.getPlayer();
-        if (!skinBanService.isSkinBanned(player.getUniqueId())) return;
+        UUID playerId = event.getPlayer().getUniqueId();
+        if (!skinBanService.isSkinBanned(playerId)) return;
         // Delay a beat so login/profile processing has finished before we strip.
+        // Only the immutable UUID crosses the delayed scheduling boundary.
         plugin.getSchedulerAdapter().runTaskLater(
-                () -> skinBanService.applyDefaultSkin(player), 20L);
+                () -> skinBanService.applyDefaultSkin(playerId), 20L);
     }
 
     @EventHandler
     public void onRespawn(PlayerRespawnEvent event) {
-        Player player = event.getPlayer();
-        if (!skinBanService.isSkinBanned(player.getUniqueId())) return;
+        UUID playerId = event.getPlayer().getUniqueId();
+        if (!skinBanService.isSkinBanned(playerId)) return;
+        // Only the immutable UUID crosses the delayed scheduling boundary.
         plugin.getSchedulerAdapter().runTaskLater(
-                () -> skinBanService.applyDefaultSkin(player), 1L);
+                () -> skinBanService.applyDefaultSkin(playerId), 1L);
     }
 }

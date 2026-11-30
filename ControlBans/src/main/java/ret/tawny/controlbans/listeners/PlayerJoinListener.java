@@ -8,9 +8,11 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.model.Punishment;
 import ret.tawny.controlbans.services.PunishmentService;
+import ret.tawny.controlbans.util.IpUtil;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -32,7 +34,7 @@ public class PlayerJoinListener implements Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     public void onPlayerPreLogin(AsyncPlayerPreLoginEvent event) {
         final UUID uuid = event.getUniqueId();
-        final String ip = event.getAddress().getHostAddress();
+        final String ip = IpUtil.normalizeIp(event.getAddress().getHostAddress());
 
         if (plugin.getPlayerChatListener() != null) {
             plugin.getPlayerChatListener().preloadMuteState(uuid, ip);
@@ -99,14 +101,20 @@ public class PlayerJoinListener implements Listener {
         plugin.getLogger().warning("[Login check failure] " + identifier);
         org.bukkit.Bukkit.getConsoleSender().sendMessage(alert);
         for (Player online : plugin.getServer().getOnlinePlayers()) {
-            if (online.hasPermission("controlbans.alerts.receive")) {
-                online.sendMessage(alert);
-            }
+            plugin.getSchedulerAdapter().runTaskForPlayer(online, () -> {
+                if (online.isOnline() && online.hasPermission("controlbans.alerts.receive")) {
+                    online.sendMessage(alert);
+                }
+            });
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent event) {
+        // PlayerJoinEvent runs in the joining player's entity region on Folia,
+        // so this name snapshot never crosses a region boundary.
+        plugin.getOnlinePlayerRegistry().track(event.getPlayer().getUniqueId(), event.getPlayer().getName());
+
         // Register the proxy channel BEFORE flushing queued messages: the joining
         // player becomes an immediate, usable carrier for backend-to-proxy traffic.
         plugin.getProxyService().registerPlayerChannels(event.getPlayer());
@@ -121,18 +129,26 @@ public class PlayerJoinListener implements Listener {
 
             String latest = plugin.getUpdateChecker().getLatestVersion();
             String current = plugin.getDescription().getVersion();
+            UUID playerUuid = event.getPlayer().getUniqueId();
 
             plugin.getSchedulerAdapter().runTaskLater(() -> {
-                if (event.getPlayer().isOnline()) {
-                    event.getPlayer().sendMessage(
-                        plugin.getLocaleManager().getMessage("update.available",
-                            Placeholder.unparsed("latest", latest != null ? latest : "unknown"),
-                            Placeholder.unparsed("current", current)
-                        )
-                    );
-                }
+                plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, player -> {
+                    if (player.isOnline()) {
+                        player.sendMessage(
+                            plugin.getLocaleManager().getMessage("update.available",
+                                Placeholder.unparsed("latest", latest != null ? latest : "unknown"),
+                                Placeholder.unparsed("current", current)
+                            )
+                        );
+                    }
+                });
             }, 2L * 20L);
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        plugin.getOnlinePlayerRegistry().untrack(event.getPlayer().getUniqueId());
     }
 
     private void checkAltJoinNotification(Player player) {
@@ -180,9 +196,11 @@ public class PlayerJoinListener implements Listener {
                             net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("count", String.valueOf(count)));
 
                     for (var online : plugin.getServer().getOnlinePlayers()) {
-                        if (online.hasPermission("controlbans.alerts.receive")) {
-                            online.sendMessage(message);
-                        }
+                        plugin.getSchedulerAdapter().runTaskForPlayer(online, () -> {
+                            if (online.isOnline() && online.hasPermission("controlbans.alerts.receive")) {
+                                online.sendMessage(message);
+                            }
+                        });
                     }
                 });
             });

@@ -26,38 +26,48 @@ public class ChatInputListener implements Listener {
     }
 
     public void awaitInput(Player player, String configPath) {
-        awaitingInput.put(player.getUniqueId(), input -> {
-            if (input.equalsIgnoreCase("cancel")) {
-                player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.cancelled"));
-                return;
-            }
-
-            player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updating"));
-
-            plugin.getSchedulerAdapter().runTask(() -> {
-                try {
-                    plugin.getConfig().set(configPath, input);
-                    plugin.saveConfig();
-
-                    plugin.reload();
-                    if (player.isOnline()) {
-                        player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updated",
-                                Placeholder.unparsed("path", configPath),
-                                Placeholder.unparsed("value", input)));
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.SEVERE, "Failed to save configuration", e);
-                    if (player.isOnline()) {
-                        player.sendMessage(plugin.getLocaleManager().getMessage("config-editor.save-failed",
-                                Placeholder.unparsed("error", e.getMessage())));
-                    }
+        if (player == null) return;
+        UUID playerUuid = player.getUniqueId();
+        awaitingInput.put(playerUuid, input -> {
+            plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, livePlayer -> {
+                if (input.equalsIgnoreCase("cancel")) {
+                    livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.cancelled"));
+                    return;
                 }
+
+                livePlayer.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updating"));
+
+                plugin.updateConfigValue(configPath, input).whenComplete((result, error) ->
+                        plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, online -> {
+                            if (!online.isOnline()) return;
+                            if (error != null) {
+                                plugin.getLogger().log(Level.SEVERE, "Failed to save configuration", error);
+                                online.sendMessage(plugin.getLocaleManager().getMessage("config-editor.save-failed",
+                                        Placeholder.unparsed("error", String.valueOf(error.getMessage()))));
+                                return;
+                            }
+                            online.sendMessage(plugin.getLocaleManager().getMessage("config-editor.updated",
+                                    Placeholder.unparsed("path", configPath),
+                                    Placeholder.unparsed("value", input)));
+                        }));
             });
         });
     }
 
     public void awaitInput(Player player, Consumer<String> callback) {
-        awaitingInput.put(player.getUniqueId(), callback);
+        if (player == null) return;
+        awaitInput(player.getUniqueId(), callback);
+    }
+
+    /** Registers a prompt using only an immutable player identity. */
+    public void awaitInput(UUID playerUuid, Consumer<String> callback) {
+        if (playerUuid == null || callback == null) return;
+        awaitingInput.put(playerUuid, input ->
+                plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, livePlayer -> {
+                    if (livePlayer.isOnline()) {
+                        callback.accept(input);
+                    }
+                }));
     }
 
     public void clearAll() {

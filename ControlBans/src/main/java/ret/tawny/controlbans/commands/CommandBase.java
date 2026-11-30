@@ -5,7 +5,6 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.*;
 import org.bukkit.entity.Player;
@@ -22,6 +21,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -74,23 +74,24 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
     }
 
     protected TagResolver playerPlaceholder(String name) {
-        return Placeholder.unparsed("player", name);
+        return Placeholder.unparsed("player", name != null ? name : "Unknown");
     }
 
     protected TagResolver targetPlaceholder(String name) {
-        return Placeholder.unparsed("target", name);
+        return Placeholder.unparsed("target", name != null ? name : "Unknown");
     }
 
     protected TagResolver[] playerAndTargetPlaceholders(String name) {
-        return new TagResolver[]{playerPlaceholder(name), targetPlaceholder(name), ipPlaceholder(name)};
+        String safe = name != null ? name : "Unknown";
+        return new TagResolver[]{playerPlaceholder(safe), targetPlaceholder(safe), ipPlaceholder(safe)};
     }
 
     protected TagResolver ipPlaceholder(String ip) {
-        return Placeholder.unparsed("ip", ip);
+        return Placeholder.unparsed("ip", ip != null ? ip : "Unknown");
     }
 
     protected TagResolver staffPlaceholder(String name) {
-        return Placeholder.unparsed("staff", name);
+        return Placeholder.unparsed("staff", name != null ? name : "Console");
     }
 
     protected TagResolver reasonPlaceholder(String reason) {
@@ -98,15 +99,15 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
     }
 
     protected TagResolver durationPlaceholder(String duration) {
-        return Placeholder.unparsed("duration", duration);
+        return Placeholder.unparsed("duration", duration != null ? duration : "Permanent");
     }
 
     protected TagResolver idPlaceholder(String id) {
-        return Placeholder.unparsed("id", id);
+        return Placeholder.unparsed("id", id != null ? id : "");
     }
 
     protected TagResolver usagePlaceholder(String usage) {
-        return Placeholder.unparsed("usage", usage);
+        return Placeholder.unparsed("usage", usage != null ? usage : "");
     }
 
     protected TagResolver errorPlaceholder(String error) {
@@ -114,26 +115,29 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
     }
 
     protected TagResolver typePlaceholder(String type) {
-        return Placeholder.unparsed("type", type);
+        return Placeholder.unparsed("type", type != null ? type : "");
     }
 
     protected TagResolver datePlaceholder(String date) {
-        return Placeholder.unparsed("date", date);
+        return Placeholder.unparsed("date", date != null ? date : "");
     }
 
     protected List<String> getPlayerSuggestions(String arg) {
+        ret.tawny.controlbans.services.OnlinePlayerRegistry registry = plugin.getOnlinePlayerRegistry();
         if (arg == null || arg.isEmpty()) {
-            return Bukkit.getOnlinePlayers().stream()
-                    .map(Player::getName)
-                    .collect(Collectors.toList());
+            return registry != null
+                    ? new ArrayList<>(registry.names())
+                    : new ArrayList<>();
         }
 
         String query = arg.toLowerCase();
 
-        List<String> suggestions = Bukkit.getOnlinePlayers().stream()
-                .map(Player::getName)
-                .filter(name -> name.toLowerCase().startsWith(query))
-                .collect(Collectors.toCollection(ArrayList::new));
+        // Online names come from the owner-region-maintained registry. Reading
+        // live Player objects here would cross Folia region boundaries during
+        // synchronous tab completion.
+        List<String> suggestions = registry != null
+                ? new ArrayList<>(registry.namesStartingWith(query))
+                : new ArrayList<>();
 
         List<String> cachedOffline = plugin.getCacheService().getOfflineSuggestions(query);
         if (cachedOffline != null) {
@@ -200,13 +204,86 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
         return args;
     }
 
-    protected void handlePunishmentError(Throwable throwable, CommandSender sender, String targetName) {
-        if (throwable instanceof CompletionException) {
+    /**
+     * Immutable command-sender identity captured on the command thread.
+     *
+     * <p>Player feedback is later resolved by UUID and executed in that
+     * player's entity region.  No live {@link Player} is retained by an
+     * asynchronous callback.  Console/RCON senders remain global-region
+     * handles because they do not represent a region-owned entity.</p>
+     */
+    protected record SenderSnapshot(UUID playerUuid, String name, CommandSender globalSender) {
+        boolean isPlayer() {
+            return playerUuid != null;
+        }
+    }
+
+    /** Captures sender identity before crossing an asynchronous boundary. */
+    protected SenderSnapshot snapshotSender(CommandSender sender) {
+        if (sender instanceof Player player) {
+            return new SenderSnapshot(player.getUniqueId(), player.getName(), null);
+        }
+        return new SenderSnapshot(null, sender.getName(), sender);
+    }
+
+    /**
+     * Runs feedback in the correct region for a captured sender. Player
+     * senders are resolved by UUID on their entity scheduler; console/RCON
+     * senders use the global region.
+     */
+    protected void runForSender(SenderSnapshot sender, Consumer<CommandSender> task) {
+        if (sender == null || task == null) {
+            return;
+        }
+
+        if (sender.isPlayer()) {
+            scheduler.runTaskForPlayer(sender.playerUuid(), player -> {
+                if (player != null && player.isOnline()) {
+                    task.accept(player);
+                }
+            });
+            return;
+        }
+
+        scheduler.runTask(() -> {
+            CommandSender target = sender.globalSender();
+            if (target != null) {
+                task.accept(target);
+            }
+        });
+    }
+
+    /**
+     * Compatibility overload for synchronous command paths. Code which may
+     * complete asynchronously should capture a {@link SenderSnapshot} first.
+     */
+    protected void runForSender(CommandSender sender, Runnable task) {
+        if (sender instanceof Player player) {
+            UUID playerUuid = player.getUniqueId();
+            scheduler.runTaskForPlayer(playerUuid, livePlayer -> {
+                if (livePlayer != null && livePlayer.isOnline()) task.run();
+            });
+            return;
+        }
+
+        scheduler.runTask(task);
+    }
+
+    protected void sendToSender(SenderSnapshot sender, Component message) {
+        runForSender(sender, liveSender -> liveSender.sendMessage(message));
+    }
+
+    protected void sendToSender(CommandSender sender, Component message) {
+        runForSender(sender, () -> sender.sendMessage(message));
+    }
+
+    protected void handlePunishmentError(Throwable throwable, SenderSnapshot sender, String targetName) {
+        while ((throwable instanceof CompletionException || throwable instanceof java.util.concurrent.ExecutionException) && throwable.getCause() != null) {
             throwable = throwable.getCause();
         }
 
-        if (throwable instanceof IllegalArgumentException && "Player not found".equals(throwable.getMessage())) {
-            sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
+        if (throwable instanceof IllegalArgumentException && "Player not found".equalsIgnoreCase(throwable.getMessage())) {
+            sendToSender(sender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
             return;
         }
 
@@ -214,9 +291,9 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
 
         if (errorMsg != null && containsMiniMessageTags(errorMsg)) {
             Component parsedMessage = MiniMessage.miniMessage().deserialize(errorMsg);
-            sender.sendMessage(parsedMessage);
+            sendToSender(sender, parsedMessage);
         } else {
-            sender.sendMessage(Component.text("Error: " + errorMsg, NamedTextColor.RED));
+            sendToSender(sender, Component.text("Error: " + errorMsg, NamedTextColor.RED));
         }
 
         if (throwable != null) {
@@ -225,6 +302,10 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
                 plugin.getLogger().log(java.util.logging.Level.FINE, "Stack trace for: " + commandName, throwable);
             }
         }
+    }
+
+    protected void handlePunishmentError(Throwable throwable, CommandSender sender, String targetName) {
+        handlePunishmentError(throwable, snapshotSender(sender), targetName);
     }
 
     protected record MultiTargetResult(List<String> targets, int reasonStart) {}

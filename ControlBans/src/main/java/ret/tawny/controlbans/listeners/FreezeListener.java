@@ -53,12 +53,41 @@ public class FreezeListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onCommand(org.bukkit.event.player.PlayerCommandPreprocessEvent event) {
-        if (freezeManager.isFrozen(event.getPlayer().getUniqueId())) {
-            String msg = event.getMessage().toLowerCase();
-            // Allowlist: none — frozen players may not run commands.
-            event.setCancelled(true);
-            event.getPlayer().sendMessage(plugin.getLocaleManager().getMessage("freeze.cannot-interact"));
+        if (!freezeManager.isFrozen(event.getPlayer().getUniqueId())) return;
+
+        // Allowlist: frozen players may still run the commands the server owner
+        // explicitly permits (e.g. /msg staff, /r).
+        String command = extractCommand(event.getMessage());
+        if (command != null && plugin.getConfigManager().getFreezeAllowedCommands().contains(command)) {
+            return;
         }
+
+        event.setCancelled(true);
+        event.getPlayer().sendMessage(plugin.getLocaleManager().getMessage("freeze.cannot-interact"));
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onChat(io.papermc.paper.event.player.AsyncChatEvent event) {
+        if (!plugin.getConfigManager().isFreezeBlockChat()) return;
+        UUID playerUuid = event.getPlayer().getUniqueId();
+        if (!freezeManager.isFrozen(playerUuid)) return;
+
+        event.setCancelled(true);
+        event.viewers().clear();
+        plugin.getSchedulerAdapter().runTaskForPlayer(playerUuid, player ->
+                player.sendMessage(plugin.getLocaleManager().getMessage("freeze.cannot-chat")));
+    }
+
+    /** Extracts the lower-cased command name from a raw command line. */
+    private String extractCommand(String rawMessage) {
+        if (rawMessage == null) return null;
+        String message = rawMessage.trim().toLowerCase(java.util.Locale.ROOT);
+        if (message.startsWith("/")) message = message.substring(1);
+        int space = message.indexOf(' ');
+        if (space >= 0) message = message.substring(0, space);
+        int colon = message.indexOf(':');
+        if (colon >= 0) message = message.substring(colon + 1);
+        return message.isEmpty() ? null : message;
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -138,24 +167,38 @@ public class FreezeListener implements Listener {
         // Capture identity up-front; never touch the Player object again after quit.
         final UUID playerUuid = event.getPlayer().getUniqueId();
         final String playerName = event.getPlayer().getName();
-        if (freezeManager.isFrozen(playerUuid)) {
-            plugin.getLogger().warning("Frozen player " + playerName + " logged out! Auto-banning...");
+        if (!freezeManager.isFrozen(playerUuid)) return;
 
-            String reason = plugin.getLocaleManager().getRawMessage("freeze.logout-ban-reason");
-            plugin.getPunishmentService().banPlayer(
-                    playerName,
-                    reason,
-                    null,
-                    "Console (Freeze Auto-Ban)",
-                    true,
-                    false
-            ).thenRun(() -> {
-                freezeManager.setFrozen(playerUuid, false);
-            }).exceptionally(ex -> {
-                plugin.getLogger().warning("Failed to auto-ban frozen player " + playerName + " (" + playerUuid + "): " + ex.getMessage());
-                freezeManager.setFrozen(playerUuid, false);
-                return null;
-            });
+        // A server shutdown also disconnects every player — that is not a
+        // voluntary log-out and must never trigger the auto-ban.
+        //
+        // The guard is explicit and does NOT rely on Paper's ordering (Paper
+        // disables the plugins before it disconnects the players, so the quit
+        // listener would simply be unregistered by then). The plugin sets its
+        // own "shutting down" flag as the very first thing it does in
+        // onDisable(), and Bukkit.isStopping() covers the window before that.
+        if (plugin.isShuttingDown() || !plugin.isEnabled() || Bukkit.isStopping()) {
+            plugin.getLogger().info("Frozen player " + playerName + " disconnected while the server is stopping — keeping the freeze.");
+            return;
         }
+
+        plugin.getLogger().warning("Frozen player " + playerName + " logged out! Auto-banning...");
+
+        String reason = plugin.getLocaleManager().getRawMessage("freeze.logout-ban-reason");
+        plugin.getPunishmentService().banPlayer(
+                playerName,
+                reason,
+                null,
+                "Console (Freeze Auto-Ban)",
+                true,
+                false
+        ).thenRun(() -> {
+            freezeManager.setFrozen(playerUuid, false);
+        }).exceptionally(ex -> {
+            // Keep the freeze when the ban could not be persisted. Clearing it
+            // here would let a database outage become a logout-based escape.
+            plugin.getLogger().warning("Failed to auto-ban frozen player " + playerName + " (" + playerUuid + "): " + ex.getMessage());
+            return null;
+        });
     }
 }

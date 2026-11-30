@@ -1,7 +1,9 @@
 package ret.tawny.controlbans.commands;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
@@ -9,8 +11,16 @@ import ret.tawny.controlbans.ControlBansPlugin;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 public class StaffCommand extends CommandBase {
+
+    /** Immutable staff state captured in the staff member's own region. */
+    private record StaffEntry(String name, String rank) {
+    }
 
     public StaffCommand(ControlBansPlugin plugin) {
         super(plugin);
@@ -24,38 +34,81 @@ public class StaffCommand extends CommandBase {
             return true;
         }
 
-        List<Player> onlineStaff = new ArrayList<>();
-        for (Player p : plugin.getServer().getOnlinePlayers()) {
-            if (p.hasPermission("controlbans.ban") || p.hasPermission("controlbans.admin")) {
-                onlineStaff.add(p);
-            }
+        // Only an immutable sender identity crosses the asynchronous capture
+        // boundary. Player feedback is dispatched back into the sender's
+        // entity region by runForSender.
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+
+        scheduler.callSync(() -> Bukkit.getOnlinePlayers().stream()
+                        .map(Player::getUniqueId)
+                        .toList())
+                .thenCompose(this::captureStaffEntries)
+                .whenComplete((entries, throwable) -> {
+                    if (throwable != null) {
+                        plugin.getLogger().warning("Failed to capture online staff: " + throwable.getMessage());
+                        runForSender(feedbackSender, liveSender ->
+                                liveSender.sendMessage(Component.text(
+                                        "Unable to load the online staff list.", NamedTextColor.RED)));
+                        return;
+                    }
+
+                    runForSender(feedbackSender, liveSender -> sendStaffList(liveSender, entries));
+                });
+        return true;
+    }
+
+    private CompletableFuture<List<StaffEntry>> captureStaffEntries(List<UUID> playerIds) {
+        List<CompletableFuture<StaffEntry>> captures = new ArrayList<>();
+        for (UUID playerId : playerIds) {
+            captures.add(captureStaffEntry(playerId));
         }
 
-        onlineStaff.sort(Comparator.comparing(Player::getName));
+        CompletableFuture<?>[] all = captures.toArray(new CompletableFuture<?>[0]);
+        return CompletableFuture.allOf(all).thenApply(ignored -> captures.stream()
+                .map(CompletableFuture::join)
+                .filter(Objects::nonNull)
+                .sorted(Comparator.comparing(entry -> entry.name().toLowerCase(Locale.ROOT)))
+                .toList());
+    }
 
+    private CompletableFuture<StaffEntry> captureStaffEntry(UUID playerId) {
+        return scheduler.callSyncForPlayer(playerId, (Player player) -> captureStaffEntry(player))
+                // A player may disconnect between the global UUID snapshot and
+                // the owner-region capture. Such a player is simply omitted.
+                .exceptionally(error -> null);
+    }
+
+    private StaffEntry captureStaffEntry(Player player) {
+        if (player == null) {
+            return null;
+        }
+
+        boolean admin = player.hasPermission("controlbans.admin");
+        boolean moderator = player.hasPermission("controlbans.ban");
+        boolean helper = player.hasPermission("controlbans.warn");
+        if (!admin && !moderator && !helper) {
+            return null;
+        }
+
+        String rank = admin ? "Admin" : moderator ? "Moderator" : helper ? "Helper" : "Staff";
+        return new StaffEntry(player.getName(), rank);
+    }
+
+    private void sendStaffList(CommandSender sender, List<StaffEntry> entries) {
         List<Component> lines = new ArrayList<>();
         lines.add(locale.getMessage("staff.header"));
 
-        if (onlineStaff.isEmpty()) {
+        if (entries.isEmpty()) {
             lines.add(locale.getMessage("staff.empty"));
         } else {
-            for (Player p : onlineStaff) {
-                String rank = getRank(p);
+            for (StaffEntry entry : entries) {
                 lines.add(locale.getMessage("staff.entry",
-                        Placeholder.unparsed("player", p.getName()),
-                        Placeholder.unparsed("rank", rank)));
+                        Placeholder.unparsed("player", entry.name()),
+                        Placeholder.unparsed("rank", entry.rank())));
             }
         }
 
         lines.forEach(sender::sendMessage);
-        return true;
-    }
-
-    private String getRank(Player player) {
-        if (player.hasPermission("controlbans.admin")) return "Admin";
-        if (player.hasPermission("controlbans.ban")) return "Moderator";
-        if (player.hasPermission("controlbans.warn")) return "Helper";
-        return "Staff";
     }
 
     @Override

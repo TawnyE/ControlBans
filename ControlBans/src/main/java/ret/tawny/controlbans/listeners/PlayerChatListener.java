@@ -14,9 +14,12 @@ import ret.tawny.controlbans.services.PunishmentService;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class PlayerChatListener implements Listener {
 
@@ -24,11 +27,16 @@ public class PlayerChatListener implements Listener {
     private final PunishmentService punishmentService;
 
     private record MuteState(boolean muted, boolean shadow, long expiry) {
-        private static final MuteState NOT_MUTED = new MuteState(false, false, -1);
+        private static MuteState notMuted() {
+            // Negative lookups are deliberately short-lived. Besides bounding
+            // stale cross-server state, this is a final safety net for IP mutes
+            // which can affect accounts other than the named target.
+            return new MuteState(false, false, System.currentTimeMillis() + 5_000L);
+        }
 
         private static MuteState fromPunishment(Punishment punishment) {
             if (punishment == null || punishment.isExpired()) {
-                return NOT_MUTED;
+                return notMuted();
             }
             String reason = punishment.getReason();
             boolean shadow = reason != null && reason.startsWith("[SHADOW]");
@@ -36,7 +44,15 @@ public class PlayerChatListener implements Listener {
         }
     }
 
+    /** Immutable player state captured in the player's own region. */
+    private record ChatSessionSnapshot(UUID uuid, String ip, boolean bypassChat) {
+    }
+
+    private static final long CHAT_SESSION_TIMEOUT_MS = 1000L;
+
     private final Map<UUID, MuteState> muteStates = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> muteStateVersions = new ConcurrentHashMap<>();
+    private final AtomicLong muteStateGeneration = new AtomicLong();
 
     private final Map<UUID, Long> lastNotification = new ConcurrentHashMap<>();
 
@@ -47,78 +63,239 @@ public class PlayerChatListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerChat(AsyncChatEvent event) {
-        handleChat(event.getPlayer(), event);
+        // The async event owns the live Player, but the plugin must not retain
+        // it after this handler returns. Capture only the immutable identity
+        // and resolve the player again in its owning region when needed.
+        UUID playerId = event.getPlayer().getUniqueId();
+        handleChat(playerId, event);
     }
 
-    private void handleChat(Player player, AsyncChatEvent modernEvent) {
-        UUID uuid = player.getUniqueId();
-
-        if (!plugin.getChatManager().canChat(player)) {
+    private void handleChat(UUID playerId, AsyncChatEvent modernEvent) {
+        ChatSessionSnapshot session = captureChatSession(playerId);
+        if (session == null) {
+            // A chat event cannot safely continue when the player's region
+            // cannot provide a current address/permission snapshot.
             cancelEvent(modernEvent);
             return;
         }
 
-        MuteState cachedState = muteStates.get(uuid);
-        if (cachedState != null && cachedState.muted() && cachedState.expiry() > 0
-                && System.currentTimeMillis() > cachedState.expiry()) {
-            muteStates.remove(uuid);
+        if (!plugin.getChatManager().canChat(session.uuid(), session.bypassChat())) {
+            cancelEvent(modernEvent);
+            return;
+        }
+
+        MuteState cachedState = muteStates.get(session.uuid());
+        if (isExpired(cachedState)) {
+            muteStates.remove(session.uuid());
             cachedState = null;
         }
 
         if (cachedState != null) {
-            enforceMuteState(player, cachedState, modernEvent);
+            enforceMuteState(session, cachedState, modernEvent);
             return;
         }
 
-        // Cache miss: do a direct DB check. AsyncChatEvent is already async, so blocking here is safe.
-        MuteState state = buildMuteState(uuid, getPlayerIp(player)).join();
-        muteStates.put(uuid, state);
-        enforceMuteState(player, state, modernEvent);
+        // Cache miss: one bounded direct DB check. Positive states remain
+        // until their punishment expires or is invalidated; negative states
+        // expire after five seconds as a cross-server safety net.
+        long generation = muteStateGeneration.get();
+        long version = currentMuteStateVersion(session.uuid());
+        MuteState state = resolveStateForChat(session.uuid(), session.ip());
+        if (state != null && publishMuteStateIfCurrent(session.uuid(), state, generation, version)) {
+            enforceMuteState(session, state, modernEvent);
+            return;
+        }
+
+        // A punishment changed while this lookup was running. Never publish or
+        // enforce its older result over the newer decision.
+        MuteState newerState = muteStates.get(session.uuid());
+        enforceMuteState(session, state == null || newerState == null
+                ? failClosedState() : newerState, modernEvent);
+    }
+
+    /** Hard upper bound for the chat-path mute lookup. */
+    private static final long CHAT_LOOKUP_TIMEOUT_MS = 2000L;
+
+    /** Fail-closed state used when the database does not answer in time. */
+    private static MuteState failClosedState() {
+        return new MuteState(true, false, System.currentTimeMillis() + 10_000L);
+    }
+
+    /**
+     * Resolves the mute state for the chat path. Returns {@code null} when
+     * the lookup failed (the caller then fails closed without caching it).
+     */
+    private MuteState resolveStateForChat(UUID uuid, String ip) {
+        try {
+            return buildMuteState(uuid, ip).get(CHAT_LOOKUP_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception exception) {
+            plugin.getLogger().warning("Mute lookup for " + uuid + " timed out — failing closed for this message.");
+            return null;
+        }
     }
 
     private CompletableFuture<MuteState> buildMuteState(UUID uuid, String ip) {
-        return punishmentService.getActiveMute(uuid).thenCompose(opt -> {
+        return punishmentService.getActiveMuteForEnforcement(uuid).thenCompose(opt -> {
             if (opt.isPresent() && !opt.get().isExpired()) {
                 return java.util.concurrent.CompletableFuture.completedFuture(MuteState.fromPunishment(opt.get()));
             }
             if (ip == null) {
-                return java.util.concurrent.CompletableFuture.completedFuture(MuteState.NOT_MUTED);
+                return java.util.concurrent.CompletableFuture.completedFuture(MuteState.notMuted());
             }
             return punishmentService.getActiveIpMute(ip)
                     .thenApply(ipOpt -> ipOpt.filter(punishment -> !punishment.isExpired())
                             .map(MuteState::fromPunishment)
-                            .orElse(MuteState.NOT_MUTED));
+                            .orElse(MuteState.notMuted()));
         });
     }
 
-    private void enforceMuteState(Player player, MuteState state, AsyncChatEvent modernEvent) {
+    private static boolean isExpired(MuteState state) {
+        return state != null && state.expiry() > 0 && System.currentTimeMillis() > state.expiry();
+    }
+
+    private long currentMuteStateVersion(UUID uuid) {
+        return muteStateVersions.getOrDefault(uuid, 0L);
+    }
+
+    private boolean publishMuteStateIfCurrent(UUID uuid, MuteState state,
+                                               long generation, long version) {
+        if (muteStateGeneration.get() != generation) {
+            return false;
+        }
+        boolean[] published = {false};
+        muteStateVersions.compute(uuid, (ignored, current) -> {
+            long currentVersion = current == null ? 0L : current;
+            if (muteStateGeneration.get() != generation || currentVersion != version) {
+                return currentVersion;
+            }
+            muteStates.put(uuid, state);
+            published[0] = true;
+            return currentVersion;
+        });
+        return published[0];
+    }
+
+    private void enforceMuteState(ChatSessionSnapshot session, MuteState state,
+                                  AsyncChatEvent modernEvent) {
         if (!state.muted()) {
             return;
         }
 
         if (state.shadow()) {
             if (modernEvent != null) {
+                Set<UUID> permittedViewers = captureShadowViewers(modernEvent);
                 modernEvent.viewers().removeIf(viewer ->
-                        viewer instanceof Player && !viewer.equals(player) && !((Player) viewer).hasPermission("controlbans.shadowmute.see")
+                        viewer instanceof Player viewerPlayer
+                                && !session.uuid().equals(viewerPlayer.getUniqueId())
+                                && !permittedViewers.contains(viewerPlayer.getUniqueId())
                 );
             }
             return;
         }
 
         cancelEvent(modernEvent);
-        sendMuteMessage(player);
+        sendMuteMessage(session.uuid(), session.ip());
+    }
+
+    /**
+     * Captures the sender's current address and permissions in the sender's
+     * entity region. Only the UUID crosses from the async chat thread; the
+     * live Player is supplied by the scheduler inside the owning region and
+     * is never retained by an asynchronous callback.
+     */
+    private ChatSessionSnapshot captureChatSession(UUID playerId) {
+        try {
+            return plugin.getSchedulerAdapter().callSyncForPlayer(playerId, (Player player) -> {
+                String ip = punishmentService.getPlayerResolver().getPlayerIp(player);
+                return new ChatSessionSnapshot(
+                        player.getUniqueId(),
+                        ip,
+                        player.hasPermission("controlbans.bypass.chat")
+                );
+            }).get(CHAT_SESSION_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception exception) {
+            plugin.getLogger().warning("Could not capture the chat session for "
+                    + playerId + "; failing closed for this message.");
+            return null;
+        }
+    }
+
+    /**
+     * Reads the shadow-mute viewer permission in each viewer's own region.
+     * Unknown/failed viewers are conservatively removed from a shadowed
+     * message, so a permission lookup failure cannot disclose the message.
+     *
+     * <p>Only immutable viewer UUIDs cross the asynchronous boundary. The
+     * result is copied into an immutable set before it is returned, so a late
+     * permission callback cannot mutate the authorization decision already
+     * made for this message.</p>
+     */
+    private Set<UUID> captureShadowViewers(AsyncChatEvent event) {
+        Map<UUID, Boolean> permissionResults = new ConcurrentHashMap<>();
+        List<CompletableFuture<Void>> checks = new java.util.ArrayList<>();
+        for (Object viewer : event.viewers()) {
+            if (!(viewer instanceof Player viewerPlayer)) continue;
+            UUID viewerUuid = viewerPlayer.getUniqueId();
+            checks.add(captureShadowPermission(viewerUuid).thenAccept(allowed -> {
+                permissionResults.put(viewerUuid, Boolean.TRUE.equals(allowed));
+            }));
+        }
+
+        try {
+            CompletableFuture.allOf(checks.toArray(new CompletableFuture[0]))
+                    .get(CHAT_SESSION_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception exception) {
+            plugin.getLogger().fine("Shadow-mute viewer permission snapshot timed out; "
+                    + "unknown viewers will not receive the shadowed message.");
+        }
+
+        Set<UUID> permitted = ConcurrentHashMap.newKeySet();
+        for (Map.Entry<UUID, Boolean> result : permissionResults.entrySet()) {
+            if (Boolean.TRUE.equals(result.getValue())) {
+                permitted.add(result.getKey());
+            }
+        }
+        return Set.copyOf(permitted);
+    }
+
+    private CompletableFuture<Boolean> captureShadowPermission(UUID playerId) {
+        return plugin.getSchedulerAdapter()
+                .callSyncForPlayer(playerId,
+                        (Player player) -> player.hasPermission("controlbans.shadowmute.see"))
+                .exceptionally(error -> false);
     }
 
     public void preloadMuteState(UUID uuid, String ip) {
-        buildMuteState(uuid, ip).thenAccept(state -> muteStates.put(uuid, state));
+        long generation = muteStateGeneration.get();
+        long version = currentMuteStateVersion(uuid);
+        buildMuteState(uuid, ip).thenAccept(state ->
+                publishMuteStateIfCurrent(uuid, state, generation, version));
     }
 
-    private void preloadMuteState(Player player) {
-        preloadMuteState(player.getUniqueId(), getPlayerIp(player));
+    /**
+     * Preloads the mute state for an online player. The join event contributes
+     * only the UUID; the live Player is resolved and used inside its entity
+     * region and is not retained by the asynchronous database callback.
+     */
+    private void preloadMuteState(UUID playerId) {
+        plugin.getSchedulerAdapter().callSyncForPlayer(playerId, (Player player) -> {
+            if (player == null || !player.isOnline()) {
+                return null;
+            }
+            String ip = punishmentService.getPlayerResolver().getPlayerIp(player);
+            return new ChatSessionSnapshot(
+                    player.getUniqueId(),
+                    ip,
+                    player.hasPermission("controlbans.bypass.chat")
+            );
+        }).thenAccept(snapshot -> {
+            if (snapshot != null) {
+                preloadMuteState(snapshot.uuid(), snapshot.ip());
+            }
+        });
     }
 
-    private void sendMuteMessage(Player player) {
-        UUID uuid = player.getUniqueId();
+    private void sendMuteMessage(UUID uuid, String ip) {
         long now = System.currentTimeMillis();
 
         if (now - lastNotification.getOrDefault(uuid, 0L) < 2000)
@@ -127,12 +304,11 @@ public class PlayerChatListener implements Listener {
 
         punishmentService.getActiveMute(uuid).thenCompose(opt -> {
             if (opt.isPresent()) {
-                return java.util.concurrent.CompletableFuture.completedFuture(opt);
+                return CompletableFuture.completedFuture(opt);
             }
 
-            String ip = getPlayerIp(player);
             if (ip == null) {
-                return java.util.concurrent.CompletableFuture.completedFuture(opt);
+                return CompletableFuture.completedFuture(opt);
             }
 
             return punishmentService.getActiveIpMute(ip);
@@ -140,7 +316,7 @@ public class PlayerChatListener implements Listener {
             if (opt.isEmpty() || opt.get().isExpired()) return;
 
             List<Component> messageLines = plugin.getNotificationService().formatMuteScreen(opt.get());
-            plugin.getSchedulerAdapter().runTaskForPlayer(player, () -> {
+            plugin.getSchedulerAdapter().runTaskForPlayer(uuid, player -> {
                 for (Component line : messageLines) {
                     player.sendMessage(line);
                 }
@@ -157,13 +333,13 @@ public class PlayerChatListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        preloadMuteState(event.getPlayer());
+        preloadMuteState(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
-        muteStates.remove(uuid);
+        invalidateMuteCache(uuid);
         lastNotification.remove(uuid);
         if (plugin.getReportService() != null) {
             plugin.getReportService().cleanupPlayer(uuid);
@@ -171,39 +347,46 @@ public class PlayerChatListener implements Listener {
     }
 
     public void cacheMuteState(UUID uuid, Punishment punishment) {
-        muteStates.put(uuid, MuteState.fromPunishment(punishment));
+        muteStateVersions.compute(uuid, (ignored, current) -> {
+            muteStates.put(uuid, MuteState.fromPunishment(punishment));
+            return (current == null ? 0L : current) + 1L;
+        });
     }
 
     public void invalidateMuteCache(UUID uuid) {
-        muteStates.remove(uuid);
+        muteStateVersions.compute(uuid, (ignored, current) -> {
+            muteStates.remove(uuid);
+            return (current == null ? 0L : current) + 1L;
+        });
     }
 
     public void clearAllMuteStates() {
+        muteStateGeneration.incrementAndGet();
         muteStates.clear();
         lastNotification.clear();
     }
 
     public boolean isMutedOrUnknown(UUID uuid) {
         MuteState state = muteStates.get(uuid);
-        if (state == null) return false;
-        if (state.muted() && state.expiry() > 0 && System.currentTimeMillis() > state.expiry()) {
+        // DiscordSRV can receive a chat message before the normal in-game
+        // chat path has populated the cache. Treat that unknown state as
+        // muted so the integration cannot bypass an active punishment.
+        if (state == null) return true;
+        if (isExpired(state)) {
             muteStates.remove(uuid);
-            return false;
+            return true;
         }
         return state.muted();
     }
 
     private String getPlayerIp(Player player) {
-        if (player.getAddress() == null || player.getAddress().getAddress() == null) {
-            return null;
-        }
-        return player.getAddress().getAddress().getHostAddress();
+        return punishmentService.getPlayerResolver().getPlayerIp(player);
     }
 
     public boolean isMuted(UUID uuid) {
         MuteState state = muteStates.get(uuid);
         if (state == null) return false;
-        if (state.muted() && state.expiry() > 0 && System.currentTimeMillis() > state.expiry()) {
+        if (isExpired(state)) {
             muteStates.remove(uuid);
             return false;
         }
@@ -214,24 +397,19 @@ public class PlayerChatListener implements Listener {
         UUID uuid = player.getUniqueId();
         MuteState state = muteStates.get(uuid);
         if (state != null) {
-            if (state.muted() && state.expiry() > 0 && System.currentTimeMillis() > state.expiry()) {
+            if (isExpired(state)) {
                 muteStates.remove(uuid);
             } else {
                 return state;
             }
         }
-        // Cache miss on a sync path (commands/signs/books): resolve synchronously.
-        // buildMuteState is cached (60s TTL) so this is fast after the first hit.
-        try {
-            MuteState fresh = buildMuteState(uuid, getPlayerIp(player)).get(3, java.util.concurrent.TimeUnit.SECONDS);
-            muteStates.put(uuid, fresh);
-            return fresh;
-        } catch (Exception e) {
-            // Fail-closed for enforcement paths: treat lookup failure as muted
-            // for blocked commands/signs to avoid bypass during DB outage.
-            // Chat path (async) already handles this via join() with its own timeout.
-            return new MuteState(true, false, System.currentTimeMillis() + 10_000L);
-        }
+
+        // Cache miss on a sync path (commands/signs/books): never perform
+        // database I/O on a region tick thread. Start an asynchronous refresh
+        // and fail closed for this event; the next event can use the result.
+        String ip = getPlayerIp(player);
+        preloadMuteState(uuid, ip);
+        return failClosedState();
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
@@ -249,7 +427,7 @@ public class PlayerChatListener implements Listener {
             List<String> blockedCommands = plugin.getConfigManager().getMutesBlockedCommands();
             if (blockedCommands != null && blockedCommands.stream().map(String::toLowerCase).anyMatch(command::equals)) {
                 event.setCancelled(true);
-                sendMuteMessage(player);
+                sendMuteMessage(player.getUniqueId(), getPlayerIp(player));
             }
         }
     }
@@ -264,7 +442,7 @@ public class PlayerChatListener implements Listener {
             for (int i = 0; i < 4; i++) {
                 event.line(i, Component.text(replaceText));
             }
-            sendMuteMessage(player);
+            sendMuteMessage(player.getUniqueId(), getPlayerIp(player));
         }
     }
 
@@ -279,7 +457,7 @@ public class PlayerChatListener implements Listener {
             meta.pages(java.util.Collections.singletonList(Component.text(replaceText)));
             event.setNewBookMeta(meta);
             event.setCancelled(true);
-            sendMuteMessage(player);
+            sendMuteMessage(player.getUniqueId(), getPlayerIp(player));
         }
     }
 }

@@ -37,13 +37,16 @@ public class ShadowMuteCommand extends CommandBase {
 
 
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         punishmentService.mutePlayer(targetName, finalReason, getSenderUuid(sender), sender.getName(), true)
                 .whenComplete((unused, throwable) -> {
                     if (throwable != null) {
-                        handlePunishmentError(throwable, sender, targetName);
+                        handlePunishmentError(throwable, feedbackSender, targetName);
                     } else {
-                        sender.sendMessage(locale.getMessage("success.mute", playerPlaceholder(targetName)));
-                        sender.sendMessage(locale.getMessage("success.shadowmute-secret"));
+                        runForSender(feedbackSender, liveSender -> {
+                            liveSender.sendMessage(locale.getMessage("success.mute", playerPlaceholder(targetName)));
+                            liveSender.sendMessage(locale.getMessage("success.shadowmute-secret"));
+                        });
                     }
                 });
 

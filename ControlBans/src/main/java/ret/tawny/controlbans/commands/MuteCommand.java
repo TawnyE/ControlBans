@@ -49,6 +49,7 @@ public class MuteCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         // Template support only for single target
         if (targets.size() == 1) {
@@ -57,9 +58,9 @@ public class MuteCommand extends CommandBase {
             punishmentService.mutePlayer(targetName, reason, staffUuid, staffName, silent)
                     .whenComplete((unused, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, targetName);
+                            handlePunishmentError(throwable, feedbackSender, targetName);
                         } else {
-                            sender.sendMessage(locale.getMessage("success.mute", playerPlaceholder(targetName)));
+                            sendToSender(feedbackSender, locale.getMessage("success.mute", playerPlaceholder(targetName)));
                         }
                     });
             return true;
@@ -69,9 +70,9 @@ public class MuteCommand extends CommandBase {
             punishmentService.mutePlayer(target, reason, staffUuid, staffName, silent)
                     .whenComplete((unused, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, target);
+                            handlePunishmentError(throwable, feedbackSender, target);
                         } else {
-                            sender.sendMessage(locale.getMessage("success.mute", playerPlaceholder(target)));
+                            sendToSender(feedbackSender, locale.getMessage("success.mute", playerPlaceholder(target)));
                         }
                     });
         }

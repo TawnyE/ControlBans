@@ -10,17 +10,25 @@ import java.sql.SQLException;
  */
 public final class PunishmentQueryBuilder {
 
-    private static final String COMMON_COLS = "t.id, t.punishment_id, t.uuid, t.ip, t.reason, t.banned_by_uuid, t.banned_by_name, t.removed_by_uuid, t.removed_by_name, t.removed_by_date, t.time, t.until, t.server_origin, t.silent, t.ipban, t.active, t.template";
+    private static final String COMMON_COLS = "t.id, t.punishment_id, t.uuid, t.ip, t.reason, t.banned_by_uuid, t.banned_by_name, t.removed_by_uuid, t.removed_by_name, t.removed_by_date, t.time, t.until, t.server_origin, t.silent, t.ipban, t.active, t.template, t.offence_id, t.offence_category, t.escalation_tier";
 
-    private static final String KICK_COLS = "t.id, t.punishment_id, t.uuid, t.ip, t.reason, t.banned_by_uuid, t.banned_by_name, NULL AS removed_by_uuid, NULL AS removed_by_name, 0 AS removed_by_date, t.time, -1 AS until, t.server_origin, t.silent, 0 AS ipban, 0 AS active, NULL AS template";
+    private static final String KICK_COLS = "t.id, t.punishment_id, t.uuid, t.ip, t.reason, t.banned_by_uuid, t.banned_by_name, NULL AS removed_by_uuid, NULL AS removed_by_name, 0 AS removed_by_date, t.time, -1 AS until, t.server_origin, t.silent, 0 AS ipban, 0 AS active, t.template, t.offence_id, t.offence_category, t.escalation_tier";
 
-    private static final String VOICEMUTE_COLS = "t.id, t.punishment_id, t.uuid, NULL AS ip, t.reason, t.banned_by_uuid, t.banned_by_name, t.removed_by_uuid, t.removed_by_name, t.removed_by_date, t.time, t.until, t.server_origin, t.silent, 0 AS ipban, t.active, NULL AS template";
+    private static final String VOICEMUTE_COLS = "t.id, t.punishment_id, t.uuid, NULL AS ip, t.reason, t.banned_by_uuid, t.banned_by_name, t.removed_by_uuid, t.removed_by_name, t.removed_by_date, t.time, t.until, t.server_origin, t.silent, 0 AS ipban, t.active, t.template, t.offence_id, t.offence_category, t.escalation_tier";
 
     // Joins the LATEST history row per uuid via a grouped derived table instead of a
     // per-row correlated subquery (same semantics, but evaluated once per query).
     private static final String LATEST_HISTORY_JOIN =
             " LEFT JOIN (SELECT uuid, MAX(id) AS id FROM controlbans_history GROUP BY uuid) hh ON hh.uuid = t.uuid" +
-            " LEFT JOIN controlbans_history h ON h.id = hh.id";
+                    " LEFT JOIN controlbans_history h ON h.id = hh.id";
+
+    /**
+     * The join that attaches the player's last known name to a punishment row.
+     * Exposed so every query uses the exact same join instead of a copy.
+     */
+    public static String latestHistoryJoin() {
+        return LATEST_HISTORY_JOIN;
+    }
 
     private PunishmentQueryBuilder() {}
 
@@ -33,12 +41,12 @@ public final class PunishmentQueryBuilder {
      */
     public static String buildUnionQuery(String condition, String orderBy, boolean limit) {
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT ").append(COMMON_COLS).append(", h.name as target_name, 'BAN' as type_ref FROM controlbans_bans t" + LATEST_HISTORY_JOIN);
+        sql.append("SELECT ").append(COMMON_COLS).append(", COALESCE(h.name, t.name) as target_name, 'BAN' as type_ref FROM controlbans_bans t" + LATEST_HISTORY_JOIN);
         if (condition != null && !condition.isEmpty()) {
             sql.append(" WHERE ").append(condition);
         }
         sql.append(" UNION ALL ");
-        sql.append("SELECT ").append(COMMON_COLS).append(", h.name as target_name, 'MUTE' as type_ref FROM controlbans_mutes t" + LATEST_HISTORY_JOIN);
+        sql.append("SELECT ").append(COMMON_COLS).append(", COALESCE(h.name, t.name) as target_name, 'MUTE' as type_ref FROM controlbans_mutes t" + LATEST_HISTORY_JOIN);
         if (condition != null && !condition.isEmpty()) {
             sql.append(" WHERE ").append(condition);
         }
@@ -72,9 +80,9 @@ public final class PunishmentQueryBuilder {
      */
     public static String buildPunishmentByIdQuery() {
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT ").append(COMMON_COLS).append(", h.name as target_name, 'BAN' as type_ref FROM controlbans_bans t" + LATEST_HISTORY_JOIN + " WHERE t.punishment_id = ?");
+        sql.append("SELECT ").append(COMMON_COLS).append(", COALESCE(h.name, t.name) as target_name, 'BAN' as type_ref FROM controlbans_bans t" + LATEST_HISTORY_JOIN + " WHERE t.punishment_id = ?");
         sql.append(" UNION ALL ");
-        sql.append("SELECT ").append(COMMON_COLS).append(", h.name as target_name, 'MUTE' as type_ref FROM controlbans_mutes t" + LATEST_HISTORY_JOIN + " WHERE t.punishment_id = ?");
+        sql.append("SELECT ").append(COMMON_COLS).append(", COALESCE(h.name, t.name) as target_name, 'MUTE' as type_ref FROM controlbans_mutes t" + LATEST_HISTORY_JOIN + " WHERE t.punishment_id = ?");
         sql.append(" UNION ALL ");
         sql.append("SELECT ").append(COMMON_COLS).append(", h.name as target_name, 'WARN' as type_ref FROM controlbans_warnings t" + LATEST_HISTORY_JOIN + " WHERE t.punishment_id = ?");
         sql.append(" UNION ALL ");

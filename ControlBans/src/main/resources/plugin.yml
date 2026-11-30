@@ -1,5 +1,5 @@
 name: ControlBans
-version: 6.3-hf1
+version: 6.6
 main: ret.tawny.controlbans.ControlBansPlugin
 description: Advanced, next-generation punishment system for Minecraft networks.
 api-version: "1.20"
@@ -41,7 +41,7 @@ commands:
     description: Secretly mute a player so only they see their messages.
     usage: /shadowmute <player> [reason]
     permission: controlbans.shadowmute
-    aliases: [ smute, cbshadowmute ]
+    aliases: [smute, cbshadowmute]
   unmute:
     description: Unmute a player
     usage: /unmute [-s] <player>
@@ -84,34 +84,34 @@ commands:
     aliases: [cbappeals]
   controlbans:
     description: Main ControlBans command for admin tasks like imports and reloads
-    usage: /controlbans <reload|import|export|settings|database|gui|rollback>
+    usage: /controlbans <reload|import|export|database|rollback|gui|settings>
     permission: controlbans.admin
     aliases: [cb]
   ipban:
     description: Ban all accounts associated with an IP address.
     usage: /ipban [-s] <player|ip> <time> [reason]
     permission: controlbans.ban.ip
-    aliases: [iban, cbipban]
+    aliases: [iban, tempipban, tipban, cbipban, cbtempipban]
   ipmute:
     description: Mute all accounts associated with an IP address.
     usage: /ipmute [-s] <player|ip> <time> [reason]
     permission: controlbans.mute.ip
-    aliases: [imute, cbipmute]
+    aliases: [imute, tempipmute, tipmute, cbipmute, cbtempipmute]
   voicemute:
     description: Mute a player in voice chat.
     usage: /voicemute [-s] <player> [reason]
     permission: controlbans.voicemute
-    aliases: [vmute, vm, cbvoicemute]
+    aliases: [vcmute, vcban, voiceban, vban, vmute, vm, cbvoicemute, cbvcmute]
   tempvoicemute:
     description: Temporarily mute a player in voice chat.
     usage: /tempvoicemute [-s] <player> <time> [reason]
     permission: controlbans.tempvoicemute
-    aliases: [tvmute, tvm, cbtempvoicemute]
+    aliases: [tvoicemute, tempvcmute, tvcmute, tempvcban, tvcban, tempvoiceban, tvoiceban, tvban, tvmute, tvm, cbtempvoicemute, cbtempvcmute]
   voiceunmute:
     description: Unmute a player in voice chat.
     usage: /voiceunmute <player>
     permission: controlbans.voiceunmute
-    aliases: [vunmute, vum, cbvoiceunmute]
+    aliases: [unvoicemute, vcunmute, unvcmute, voiceunban, unvoiceban, vcunban, unvcban, vunban, vunmute, vum, cbvoiceunmute, cbvcunmute]
   freeze:
     description: Freeze a player for screenshare/inspection
     usage: /freeze <player>
@@ -123,20 +123,20 @@ commands:
     permission: controlbans.chat
     aliases: [cchat, cbchat]
   punish:
-    description: Open the punishment UI (escalation presets)
-    usage: /punish <player> [preset] [notes]
+    description: Open the punishment UI or apply an offence/preset directly
+    usage: /punish <player> [offenceId|presetId] [notes]
     permission: controlbans.punish
-    aliases: [ p, gui, cbpunish ]
+    aliases: [p, gui, cbpunish]
   unipban:
     description: Unban an IP address
-    usage: /unipban <ip>
+    usage: /unipban <player|ip|#id>
     permission: controlbans.unipban
-    aliases: [ uniban, pardonip, cbunipban ]
+    aliases: [uniban, pardonip, cbunipban, punipban]
   unipmute:
     description: Unmute an IP address
-    usage: /unipmute <ip>
+    usage: /unipmute <player|ip|#id>
     permission: controlbans.unipmute
-    aliases: [ unimute, pardonipmute, cbunipmute ]
+    aliases: [unimute, pardonipmute, cbunipmute, punipmute]
   report:
     description: Report a player for rule violations
     usage: /report <player> <reason>
@@ -151,12 +151,12 @@ commands:
     description: View all active bans
     usage: /banlist [page]
     permission: controlbans.banlist
-    aliases: [ bans, cbbanlist ]
+    aliases: [bans, cbbanlist]
   mutelist:
     description: View all active mutes
     usage: /mutelist [page]
     permission: controlbans.mutelist
-    aliases: [ mutes, cbmutelist ]
+    aliases: [mutes, cbmutelist]
   blame:
     description: View punishments issued by a staff member
     usage: /blame <staff> [page]
@@ -166,32 +166,32 @@ commands:
     description: Add or view notes on players
     usage: /note <player> [add|remove] [text|index]
     permission: controlbans.note
-    aliases: [ notes, cbnote ]
+    aliases: [notes, cbnote]
   staff:
     description: View online staff members
     usage: /staff
     permission: controlbans.staff
-    aliases: [ online, staffonline, cbstaff ]
+    aliases: [online, staffonline, cbstaff]
   scheduledpunishment:
-    description: List and manage scheduled punishments
-    usage: /scheduledpunishment <list|cancel|check> [args]
+    description: Create and manage scheduled punishments
+    usage: /scheduledpunishment <create|list|cancel|clear|check> [args]
     permission: controlbans.scheduled
-    aliases: [ sp, scheduled, cbscheduled ]
+    aliases: [sp, scheduled, cbscheduled]
   bulkpunishment:
     description: Punish multiple players at once, optionally on a schedule
     usage: /bulkpunishment <action> [--schedule <time>] [--silent] <players...> / [reason]
     permission: controlbans.bulkpunish
-    aliases: [ bp, bulkp, cbbulk ]
+    aliases: [bp, bulkp, cbbulk]
   banskin:
     description: Force a player's skin to the default skin
     usage: /banskin <player>
     permission: controlbans.banskin
-    aliases: [ skinban, cbbanskin ]
+    aliases: [skinban, cbbanskin]
   unbanskin:
     description: Restore normal skin behavior for a player
     usage: /unbanskin <player>
     permission: controlbans.unbanskin
-    aliases: [ unskinban, cbunbanskin ]
+    aliases: [unskinban, cbunbanskin]
 
 permissions:
   controlbans.*:

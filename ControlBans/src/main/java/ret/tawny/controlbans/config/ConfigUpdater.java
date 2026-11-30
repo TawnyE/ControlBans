@@ -1,5 +1,6 @@
 package ret.tawny.controlbans.config;
 
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import ret.tawny.controlbans.ControlBansPlugin;
 
@@ -11,25 +12,32 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 
 /**
  * Keeps the user's config.yml up to date with the bundled default config.
  * <p>
- * Philosophy: <b>insert only what's missing, preserve everything else</b>.
- * The user's file is never rewritten — existing lines (values, comments,
- * blank lines, ordering, inline comments) stay byte-identical. Keys that
- * exist in the bundled default but not in the user's file are copied from
- * the default file's raw text (including their preceding comment block) and
- * inserted at the text level under the correct section. Keys the user has
- * that the default no longer ships are left alone — nothing is ever removed.
- * <p>
- * The merge core is the pure, plugin-independent static method
- * {@link #mergeDefaultKeys(String, String)}; {@link #update(ControlBansPlugin)}
- * is only IO and safety glue around it:
+ * Two things happen here, both on the text level so that the owner's file
+ * keeps its comments, its key order and its inline comments:
+ * <ul>
+ *   <li><b>Insert</b> — keys that exist in the bundled default but not in the
+ *       owner's file are copied from the default file's raw text (including
+ *       their preceding comment block) and inserted under the correct
+ *       section. Keys the owner has that the default no longer ships are left
+ *       alone — nothing is ever removed.</li>
+ *   <li><b>Update</b> — when the bundled config is newer than the owner's
+ *       (see {@code config-version}), the values that changed upstream are
+ *       applied, unless the owner changed them too. Those are kept and
+ *       reported as "kept (customised)".</li>
+ * </ul>
+ * The pure, plugin-independent core is {@link #mergeDefaultKeys(String, String)}
+ * and {@link VersionedFileSync}; {@link #update(ControlBansPlugin)} is only IO
+ * and safety glue around it:
  * <ul>
  *   <li>an unparseable user config is left untouched (warning logged),</li>
  *   <li>the current file is copied to {@code config.yml.backup} before writing,</li>
@@ -39,6 +47,20 @@ import java.util.logging.Level;
  */
 public final class ConfigUpdater {
 
+    /** Marker key of the bundled config.yml. */
+    public static final String VERSION_KEY = VersionedFileSync.CONFIG_MARKER;
+    /** Owner switch: {@code false} disables the automatic value updates. */
+    public static final String AUTO_UPDATE_KEY = "auto-update-config";
+    /** Owner switch: {@code true} re-applies every bundled value once. */
+    public static final String RESYNC_KEY = "config-resync";
+    /** Owner switch for the locale file. */
+    public static final String LOCALE_AUTO_UPDATE_KEY = "auto-update-locale";
+    /** Owner switch for the locale file. */
+    public static final String LOCALE_RESYNC_KEY = "locale-resync";
+
+    /** Keys that are managed by the plugin and therefore never compared. */
+    private static final Set<String> IGNORED_KEYS = Set.of(RESYNC_KEY, LOCALE_RESYNC_KEY);
+
     private ConfigUpdater() {
     }
 
@@ -46,90 +68,209 @@ public final class ConfigUpdater {
     // IO / plugin glue
     // ------------------------------------------------------------------
 
-    public static void update(ControlBansPlugin plugin) {
+    public static boolean update(ControlBansPlugin plugin) {
         File configFile = new File(plugin.getDataFolder(), "config.yml");
         if (!configFile.exists()) {
-            return;
+            return true;
         }
 
         try {
             String userText = Files.readString(configFile.toPath(), StandardCharsets.UTF_8);
 
-            // YamlConfiguration.loadConfiguration swallows parse errors and
-            // returns an empty configuration, so the old try/catch here was
-            // dead code: a broken file looked like "all keys missing" and the
-            // merge stomped it. Check strictly before parsing anything.
             String healthError = YamlHealth.validate(userText);
             if (healthError != null) {
                 plugin.getLogger().warning("config.yml looks broken (usually a spacing or indentation mistake): "
                         + healthError);
                 plugin.getLogger().warning("Skipping the config update so nothing gets overwritten.");
-                return;
+                return true;
             }
 
             try (InputStream in = plugin.getResource("config.yml")) {
                 if (in == null) {
-                    return;
+                    return false;
                 }
                 String defaultText = new String(in.readAllBytes(), StandardCharsets.UTF_8);
 
+                // 1) insert the keys the bundled default has and the owner does not
                 List<String> before = findMissingKeys(userText, defaultText);
-                if (before.isEmpty()) {
-                    return;
-                }
-
-                String merged = mergeDefaultKeys(userText, defaultText);
+                String merged = before.isEmpty() ? userText : mergeDefaultKeys(userText, defaultText);
                 if (merged == null) {
-                    return;
+                    merged = userText;
                 }
 
-                File backupFile = new File(plugin.getDataFolder(), "config.yml.backup");
-                Files.write(backupFile.toPath(), userText.getBytes(StandardCharsets.UTF_8));
+                // 2) apply the values that changed upstream (version aware)
+                VersionedFileSync.Outcome outcome = applyVersionSync(plugin, userText, merged, defaultText);
+                String finalText = outcome.text();
 
-                File tmpFile = new File(plugin.getDataFolder(), "config.yml.tmp");
-                Files.write(tmpFile.toPath(), merged.getBytes(StandardCharsets.UTF_8));
-                Files.move(tmpFile.toPath(), configFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                // The one-shot resync switches always reset themselves.
+                finalText = resetSwitch(finalText, RESYNC_KEY);
+                finalText = resetSwitch(finalText, LOCALE_RESYNC_KEY);
 
-                List<String> remaining = findMissingKeys(merged, defaultText);
+                String resultError = YamlHealth.validate(finalText);
+                if (resultError != null) {
+                    plugin.getLogger().warning("The config update would have produced invalid YAML ("
+                            + resultError + ") — your config.yml was left unchanged.");
+                    return false;
+                }
+
                 List<String> added = new ArrayList<>(before);
-                added.removeAll(remaining);
+                added.removeAll(findMissingKeys(finalText, defaultText));
 
-                List<String> listedKeys = added.size() <= 5
-                        ? added
-                        : new ArrayList<>(added.subList(0, 5));
-                StringBuilder summary = new StringBuilder("Config updated: added ")
-                        .append(added.size()).append(" missing key")
-                        .append(added.size() == 1 ? "" : "s")
-                        .append(" (").append(String.join(", ", listedKeys));
-                if (added.size() > 5) {
-                    summary.append(", and ").append(added.size() - 5).append(" more");
+                if (!finalText.equals(userText)) {
+                    File backupFile = new File(plugin.getDataFolder(), "config.yml.backup");
+                    Files.write(backupFile.toPath(), userText.getBytes(StandardCharsets.UTF_8));
+
+                    File tmpFile = new File(plugin.getDataFolder(), "config.yml.tmp");
+                    Files.write(tmpFile.toPath(), finalText.getBytes(StandardCharsets.UTF_8));
+                    Files.move(tmpFile.toPath(), configFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
-                summary.append(')');
-                plugin.getLogger().info(summary.toString());
+
+                writeSyncState(plugin, outcome, merged, defaultText);
+
+                logSummary(plugin, outcome, added);
+                return true;
             }
         } catch (IOException e) {
             plugin.getLogger().log(Level.SEVERE, "Failed to update config.yml", e);
+            return false;
         }
     }
 
-    // ------------------------------------------------------------------
-    // Pure merge core (text level, testable without a plugin instance)
-    // ------------------------------------------------------------------
+    private static VersionedFileSync.Outcome applyVersionSync(ControlBansPlugin plugin,
+                                                              String originalText,
+                                                              String installedText,
+                                                              String defaultText) {
+        int bundledVersion = intValue(defaultText, VERSION_KEY, 1);
+        Integer installedVersion = intValueOrNull(originalText, VERSION_KEY);
+        boolean autoUpdate = boolValue(installedText, AUTO_UPDATE_KEY, true);
+        boolean forceResync = boolValue(installedText, RESYNC_KEY, false);
 
-    /**
-     * Inserts any keys present in {@code defaultYamlText} but missing from
-     * {@code userYamlText} into the user's text, copying the missing keys'
-     * lines (plus their directly-preceding comment block) verbatim from the
-     * default text. Everything already in the user's text is left untouched.
-     *
-     * @return the merged text, or {@code null} if nothing was missing
-     */
+        plugin.setLocaleResyncRequested(boolValue(installedText, LOCALE_RESYNC_KEY, false));
+        plugin.setLocaleAutoUpdateRequested(boolValue(installedText, LOCALE_AUTO_UPDATE_KEY, true));
+
+        File stateFile = new File(new File(plugin.getDataFolder(), "state"), "config-state.yml");
+        SyncStateStore.State state = SyncStateStore.read(stateFile);
+
+        VersionedFileSync.Request request = new VersionedFileSync.Request(
+                installedText,
+                defaultText,
+                VERSION_KEY,
+                bundledVersion,
+                installedVersion,
+                state == null ? null : state.version(),
+                state == null ? null : state.values(),
+                autoUpdate,
+                forceResync,
+                IGNORED_KEYS);
+
+        VersionedFileSync.Outcome outcome = VersionedFileSync.sync(request);
+        return outcome;
+    }
+
+    private static void writeSyncState(ControlBansPlugin plugin, VersionedFileSync.Outcome outcome,
+                                       String merged, String defaultText) {
+        File stateFile = new File(new File(plugin.getDataFolder(), "state"), "config-state.yml");
+        Set<String> ignored = new LinkedHashSet<>(IGNORED_KEYS);
+        ignored.add(VERSION_KEY);
+        switch (outcome.mode()) {
+            case FIRST_RUN, RECOVERED -> SyncStateStore.write(stateFile, outcome.version(),
+                    VersionedFileSync.canonicalValues(merged, ignored));
+            case UPGRADE, RESYNC -> SyncStateStore.write(stateFile, outcome.version(),
+                    VersionedFileSync.canonicalValues(defaultText, ignored));
+            default -> {}
+        }
+    }
+
+    private static void logSummary(ControlBansPlugin plugin, VersionedFileSync.Outcome outcome, List<String> added) {
+        switch (outcome.mode()) {
+            case FIRST_RUN -> plugin.getLogger().info(
+                    "Config version tracking initialised (version " + outcome.version() + "). Your current values were kept "
+                            + "unchanged; future plugin updates will only replace values you did not edit yourself.");
+            case RECOVERED -> plugin.getLogger().info(
+                    "Config sync state was missing — your current values were adopted as the baseline (version "
+                            + outcome.version() + "). No value was changed.");
+            case RESYNC -> plugin.getLogger().info(
+                    "Config re-synced to the bundled defaults (version " + outcome.version() + "): "
+                            + outcome.updatedKeys().size() + " value(s) overwritten.");
+            case UPGRADE -> {
+                StringBuilder summary = new StringBuilder("Config updated: ")
+                        .append(outcome.updatedKeys().size()).append(" value(s) updated, ")
+                        .append(outcome.keptKeys().size()).append(" kept (customised)");
+                if (!outcome.keptKeys().isEmpty()) {
+                    summary.append(" [").append(String.join(", ", outcome.keptKeys())).append(']');
+                }
+                plugin.getLogger().info(summary.toString());
+            }
+            case DISABLED -> plugin.getLogger().info(
+                    "Config auto-update is disabled (" + AUTO_UPDATE_KEY + ": false) — your config.yml was left unchanged.");
+            case UP_TO_DATE -> {}
+        }
+
+        if (!added.isEmpty()) {
+            List<String> listed = added.size() <= 5 ? added : new ArrayList<>(added.subList(0, 5));
+            StringBuilder summary = new StringBuilder("Config updated: added ")
+                    .append(added.size()).append(" missing key")
+                    .append(added.size() == 1 ? "" : "s")
+                    .append(" (").append(String.join(", ", listed));
+            if (added.size() > 5) {
+                summary.append(", and ").append(added.size() - 5).append(" more");
+            }
+            summary.append(')');
+            plugin.getLogger().info(summary.toString());
+        }
+    }
+
+    private static String resetSwitch(String text, String key) {
+        List<String> lines = YamlText.splitLines(text);
+        int index = YamlText.findKeyLine(lines, key);
+        if (index < 0) {
+            return text;
+        }
+        lines.set(index, YamlText.replaceScalarLine(lines.get(index), "false"));
+        return YamlText.joinLines(lines, YamlText.detectNewline(text), text.endsWith("\n") || lines.isEmpty());
+    }
+
+    private static boolean boolValue(String yamlText, String key, boolean fallback) {
+        YamlConfiguration configuration = YamlConfiguration.loadConfiguration(new StringReader(yamlText));
+        return configuration.getBoolean(key, fallback);
+    }
+
+    private static int intValue(String yamlText, String key, int fallback) {
+        Integer value = intValueOrNull(yamlText, key);
+        return value == null ? fallback : value;
+    }
+
+    private static Integer intValueOrNull(String yamlText, String key) {
+        YamlConfiguration configuration = YamlConfiguration.loadConfiguration(new StringReader(yamlText));
+        if (!configuration.contains(key)) {
+            return null;
+        }
+        Object raw = configuration.get(key);
+        if (raw instanceof Number number) {
+            return number.intValue();
+        }
+        if (raw instanceof String text) {
+            try {
+                return Integer.parseInt(text.strip());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     public static String mergeDefaultKeys(String userYamlText, String defaultYamlText) {
+        return mergeDefaultKeys(userYamlText, defaultYamlText, Set.of());
+    }
+
+    public static String mergeDefaultKeys(String userYamlText, String defaultYamlText, Set<String> skipPaths) {
         String merged = userYamlText;
         Set<String> uninsertable = new LinkedHashSet<>();
+        Set<String> skip = skipPaths == null ? Set.of() : skipPaths;
         while (true) {
             List<String> missing = findMissingKeys(merged, defaultYamlText);
             missing.removeAll(uninsertable);
+            missing.removeIf(skip::contains);
             if (missing.isEmpty()) {
                 break;
             }
@@ -141,16 +282,44 @@ public final class ConfigUpdater {
             }
             merged = next;
         }
+
+        if (!skip.isEmpty()) {
+            for (String path : skip) {
+                merged = YamlText.removeKey(merged, path);
+            }
+            merged = removeEmptyParents(merged, skip);
+        }
         return merged.equals(userYamlText) ? null : merged;
     }
 
-    /**
-     * Computes the minimal set of keys present in the default text but
-     * missing from the user text. "Minimal" means that if an entire section
-     * is missing only the section's root key is reported — inserting it
-     * covers all of its children. YAML lists are treated as leaf values and
-     * are never descended into.
-     */
+    private static String removeEmptyParents(String text, Collection<String> removedPaths) {
+        String result = text;
+        for (String path : removedPaths) {
+            String parent = YamlText.parentPathOf(path);
+            while (!parent.isEmpty()) {
+                if (!isEmptySection(result, parent)) {
+                    break;
+                }
+                if (YamlText.parentPathOf(parent).isEmpty()) {
+                    break;
+                }
+                result = YamlText.removeKey(result, parent);
+                parent = YamlText.parentPathOf(parent);
+            }
+        }
+        return result;
+    }
+
+    private static boolean isEmptySection(String text, String path) {
+        try {
+            YamlConfiguration yaml = YamlConfiguration.loadConfiguration(new StringReader(text));
+            ConfigurationSection section = yaml.getConfigurationSection(path);
+            return section != null && section.getKeys(false).isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     static List<String> findMissingKeys(String userYamlText, String defaultYamlText) {
         YamlConfiguration defaults = YamlConfiguration.loadConfiguration(new StringReader(defaultYamlText));
         YamlConfiguration user = YamlConfiguration.loadConfiguration(new StringReader(userYamlText));
@@ -181,38 +350,29 @@ public final class ConfigUpdater {
         return missing;
     }
 
-    /**
-     * Inserts a single (minimal) missing key from the default text into the
-     * user text. Returns {@code null} if the key cannot be located in the
-     * default text or its parent in the user text is a scalar value.
-     */
     private static String insertKey(String userText, String defaultText, String key) {
-        String newline = detectNewline(userText);
-        List<String> defaultLines = splitLines(defaultText);
-        List<String> userLines = splitLines(userText);
+        String newline = YamlText.detectNewline(userText);
+        List<String> defaultLines = YamlText.splitLines(defaultText);
+        List<String> userLines = YamlText.splitLines(userText);
         boolean trailingNewline = userText.endsWith("\n") || userLines.isEmpty();
 
-        int keyIndex = findKeyLine(defaultLines, key);
+        int keyIndex = YamlText.findKeyLine(defaultLines, key);
         if (keyIndex < 0) {
             return null;
         }
 
-        // Block in the default file: contiguous comment lines directly above
-        // the key (plus one blank separator line above those) and the key's
-        // whole subtree, with trailing blank/comment lines trimmed off.
         int blockStart = keyIndex;
-        while (blockStart - 1 >= 0 && isComment(defaultLines.get(blockStart - 1))) {
+        while (blockStart - 1 >= 0 && YamlText.isComment(defaultLines.get(blockStart - 1))) {
             blockStart--;
         }
         if (blockStart < keyIndex && blockStart - 1 >= 0 && defaultLines.get(blockStart - 1).isBlank()) {
             blockStart--;
         }
-        int blockEnd = sectionEnd(defaultLines, keyIndex);
+        int blockEnd = YamlText.sectionEnd(defaultLines, keyIndex);
         List<String> block = new ArrayList<>(defaultLines.subList(blockStart, blockEnd));
 
-        String parentPath = parentPathOf(key);
+        String parentPath = YamlText.parentPathOf(key);
         if (parentPath.isEmpty()) {
-            // Whole top-level section missing: append at end, preceded by a blank line.
             while (!block.isEmpty() && block.get(0).isBlank()) {
                 block.remove(0);
             }
@@ -221,209 +381,43 @@ public final class ConfigUpdater {
             }
             userLines.addAll(block);
         } else {
-            int parentIndex = findKeyLine(userLines, parentPath);
+            int parentIndex = YamlText.findKeyLine(userLines, parentPath);
             if (parentIndex < 0) {
                 return null;
             }
-            // Never graft content onto a scalar value (e.g. "report: true").
-            String valuePart = valuePart(userLines.get(parentIndex));
+            String valuePart = YamlText.valuePart(userLines.get(parentIndex));
             if (valuePart != null && !valuePart.isEmpty() && !valuePart.startsWith("#")) {
                 return null;
             }
-            int parentIndent = indentOf(userLines.get(parentIndex));
+            int parentIndent = YamlText.indentOf(userLines.get(parentIndex));
 
-            // Section ends at the first following key line with indent <= the
-            // parent's (list items, comments and blank lines never end it).
             int insertAt = parentIndex + 1;
             while (insertAt < userLines.size()) {
                 String line = userLines.get(insertAt);
-                if (isKeyLine(line) && indentOf(line) <= parentIndent) {
+                if (YamlText.isKeyLine(line) && YamlText.indentOf(line) <= parentIndent) {
                     break;
                 }
                 insertAt++;
             }
-            // ...but place the new content before any trailing blank/comment
-            // run, which visually belongs to the next section.
             while (insertAt - 1 > parentIndex
-                    && (userLines.get(insertAt - 1).isBlank() || isComment(userLines.get(insertAt - 1)))) {
+                    && (userLines.get(insertAt - 1).isBlank() || YamlText.isComment(userLines.get(insertAt - 1)))) {
                 insertAt--;
             }
-            // Match the user's own child indentation so siblings stay aligned.
             int baseIndent = parentIndent + 2;
             for (int i = parentIndex + 1; i < userLines.size(); i++) {
                 String line = userLines.get(i);
-                if (isKeyLine(line) && indentOf(line) > parentIndent) {
-                    baseIndent = indentOf(line);
+                if (YamlText.isKeyLine(line) && YamlText.indentOf(line) > parentIndent) {
+                    baseIndent = YamlText.indentOf(line);
                     break;
                 }
-                if (isKeyLine(line) && indentOf(line) <= parentIndent) {
+                if (YamlText.isKeyLine(line) && YamlText.indentOf(line) <= parentIndent) {
                     break;
                 }
             }
-            shiftIndent(block, baseIndent - indentOf(defaultLines.get(keyIndex)));
+            YamlText.shiftIndent(block, baseIndent - YamlText.indentOf(defaultLines.get(keyIndex)));
             userLines.addAll(insertAt, block);
         }
 
-        StringBuilder result = new StringBuilder(String.join(newline, userLines));
-        if (trailingNewline) {
-            result.append(newline);
-        }
-        return result.toString();
-    }
-
-    // ------------------------------------------------------------------
-    // Line-level YAML helpers
-    // ------------------------------------------------------------------
-
-    /**
-     * Locates the line defining the given dotted key path by tracking
-     * indentation. Returns -1 when not found.
-     */
-    private static int findKeyLine(List<String> lines, String path) {
-        List<String> pathKeys = new ArrayList<>();
-        List<Integer> pathIndents = new ArrayList<>();
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (!isKeyLine(line)) {
-                continue;
-            }
-            int indent = indentOf(line);
-            while (!pathIndents.isEmpty() && pathIndents.get(pathIndents.size() - 1) >= indent) {
-                pathIndents.remove(pathIndents.size() - 1);
-                pathKeys.remove(pathKeys.size() - 1);
-            }
-            pathKeys.add(keyOf(line));
-            pathIndents.add(indent);
-            if (String.join(".", pathKeys).equals(path)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * End (exclusive) of the section rooted at {@code keyIndex}: the first
-     * later key line with indent less than or equal to the key's own indent,
-     * with any trailing blank/comment run trimmed off.
-     */
-    private static int sectionEnd(List<String> lines, int keyIndex) {
-        int keyIndent = indentOf(lines.get(keyIndex));
-        int end = keyIndex + 1;
-        while (end < lines.size()) {
-            String line = lines.get(end);
-            if (isKeyLine(line) && indentOf(line) <= keyIndent) {
-                break;
-            }
-            end++;
-        }
-        while (end - 1 > keyIndex && (lines.get(end - 1).isBlank() || isComment(lines.get(end - 1)))) {
-            end--;
-        }
-        return end;
-    }
-
-    /**
-     * True when the line defines a YAML mapping key: not blank, not a
-     * comment, not a list item (trimmed starts with {@code -}), and contains
-     * a ':' followed by a space or end-of-line.
-     */
-    private static boolean isKeyLine(String line) {
-        String trimmed = line.strip();
-        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.equals("-") || trimmed.startsWith("- ")) {
-            return false;
-        }
-        return keyOf(line) != null;
-    }
-
-    /**
-     * Extracts the key of a mapping line: everything before the first ':'
-     * that is followed by a space or end-of-line. Returns {@code null} when
-     * the line has no such key separator.
-     */
-    private static String keyOf(String line) {
-        int start = 0;
-        while (start < line.length() && line.charAt(start) == ' ') {
-            start++;
-        }
-        for (int i = start; i < line.length(); i++) {
-            if (line.charAt(i) == ':' && (i + 1 == line.length() || line.charAt(i + 1) == ' ')) {
-                return line.substring(start, i);
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Everything after the key's ':' on a mapping line, trimmed; or
-     * {@code null} when the line is not a mapping line.
-     */
-    private static String valuePart(String line) {
-        int start = 0;
-        while (start < line.length() && line.charAt(start) == ' ') {
-            start++;
-        }
-        for (int i = start; i < line.length(); i++) {
-            if (line.charAt(i) == ':' && (i + 1 == line.length() || line.charAt(i + 1) == ' ')) {
-                return line.substring(i + 1).strip();
-            }
-        }
-        return null;
-    }
-
-    private static boolean isComment(String line) {
-        return line.stripLeading().startsWith("#");
-    }
-
-    private static int indentOf(String line) {
-        int count = 0;
-        while (count < line.length() && line.charAt(count) == ' ') {
-            count++;
-        }
-        return count;
-    }
-
-    /**
-     * Shifts the indentation of every non-blank line by {@code delta} spaces.
-     * Lines that cannot be dedented far enough (when delta is negative) are
-     * left untouched.
-     */
-    private static void shiftIndent(List<String> lines, int delta) {
-        if (delta == 0) {
-            return;
-        }
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (line.isBlank()) {
-                continue;
-            }
-            if (delta > 0) {
-                lines.set(i, " ".repeat(delta) + line);
-            } else if (indentOf(line) >= -delta) {
-                lines.set(i, line.substring(-delta));
-            }
-        }
-    }
-
-    private static String parentPathOf(String key) {
-        int dot = key.lastIndexOf('.');
-        return dot < 0 ? "" : key.substring(0, dot);
-    }
-
-    private static List<String> splitLines(String text) {
-        String[] parts = text.split("\r?\n", -1);
-        int length = parts.length;
-        if (text.endsWith("\n")) {
-            length--; // trailing newline produces a synthetic empty final element
-        }
-        List<String> lines = new ArrayList<>(Math.max(length, 1));
-        for (int i = 0; i < length; i++) {
-            lines.add(parts[i]);
-        }
-        return lines;
-    }
-
-    private static String detectNewline(String text) {
-        int idx = text.indexOf('\n');
-        return (idx > 0 && text.charAt(idx - 1) == '\r') ? "\r\n" : "\n";
+        return YamlText.joinLines(userLines, newline, trailingNewline);
     }
 }

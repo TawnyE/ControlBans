@@ -63,22 +63,23 @@ public class IpMuteCommand extends CommandBase {
         }
         String reason = reasonJoiner.toString().isEmpty() ? "IP Mute" : reasonJoiner.toString();
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         punishmentService.ipMutePlayer(target, duration, reason, getSenderUuid(sender), sender.getName(), silent)
                 .whenComplete((success, throwable) -> {
                     if (throwable != null) {
                         String message = throwable.getMessage() != null ? throwable.getMessage()
                                 : throwable.getCause() != null && throwable.getCause().getMessage() != null ? throwable.getCause().getMessage() : "";
                         if (message.contains("no-ip-on-record")) {
-                            sender.sendMessage(locale.getMessage("errors.no-ip-on-record", playerAndTargetPlaceholders(target)));
+                            sendToSender(feedbackSender, locale.getMessage("errors.no-ip-on-record", playerAndTargetPlaceholders(target)));
                         } else if (message.contains("unsafe-ip")) {
-                            sender.sendMessage(locale.getMessage("errors.unsafe-ip"));
+                            sendToSender(feedbackSender, locale.getMessage("errors.unsafe-ip"));
                         } else {
-                            sender.sendMessage(locale.getMessage("errors.database-error"));
+                            sendToSender(feedbackSender, locale.getMessage("errors.database-error"));
                         }
                     } else if (success) {
-                        sender.sendMessage(locale.getMessage("success.ipmute"));
+                        sendToSender(feedbackSender, locale.getMessage("success.ipmute"));
                     } else {
-                        sender.sendMessage(locale.getMessage("errors.player-not-found", playerAndTargetPlaceholders(target)));
+                        sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerAndTargetPlaceholders(target)));
                     }
                 });
         return true;

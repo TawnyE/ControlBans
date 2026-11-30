@@ -56,7 +56,9 @@ public class BungeeEntryPoint extends Plugin implements Listener {
                 case "KICK_PLAYER" -> handleKick(json);
                 case "BROADCAST" -> handleBroadcast(json);
                 case "STAFF_ALERT" -> handleStaffAlert(json);
+                case "PLAYER_MESSAGE" -> handlePlayerMessage(json);
                 case "INVALIDATE_CACHE" -> handleCacheInvalidation(json, sourceServer, event.getData());
+                case "INVALIDATE_IP_CACHE" -> handleIpCacheInvalidation(json, sourceServer, event.getData());
                 default -> handled = false;
             }
             if (handled) {
@@ -96,9 +98,28 @@ public class BungeeEntryPoint extends Plugin implements Listener {
         }
     }
 
+    private void handlePlayerMessage(JsonObject json) {
+        if (!json.has("playerUuid") || !json.has("message")) return;
+        try {
+            java.util.UUID playerId = java.util.UUID.fromString(json.get("playerUuid").getAsString());
+            ProxiedPlayer player = ProxyServer.getInstance().getPlayer(playerId);
+            if (player != null) {
+                player.sendMessage(TextComponent.fromLegacyText(json.get("message").getAsString()));
+            }
+        } catch (IllegalArgumentException ignored) {}
+    }
+
     private void handleCacheInvalidation(JsonObject json, Server sourceServer, byte[] originalData) {
         if (!json.has("playerUuid")) return;
+        forwardToOtherBackends(sourceServer, originalData);
+    }
 
+    private void handleIpCacheInvalidation(JsonObject json, Server sourceServer, byte[] originalData) {
+        if (!json.has("ip")) return;
+        forwardToOtherBackends(sourceServer, originalData);
+    }
+
+    private void forwardToOtherBackends(Server sourceServer, byte[] originalData) {
         for (Map.Entry<String, ServerInfo> entry : getProxy().getServers().entrySet()) {
             ServerInfo serverInfo = entry.getValue();
             if (serverInfo.equals(sourceServer.getInfo())) continue;

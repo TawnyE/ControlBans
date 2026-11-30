@@ -1,18 +1,14 @@
 package ret.tawny.controlbans.commands;
 
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.model.Punishment;
-import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
 
 public class BanlistCommand extends CommandBase {
 
@@ -43,14 +39,15 @@ public class BanlistCommand extends CommandBase {
 
         final int finalPage = page;
 
-        punishmentService.getAllPunishments().thenAccept(allPunishments -> {
-            List<Punishment> activeBans = allPunishments.stream()
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        plugin.getStorage().getActiveBans().thenAccept(bans -> {
+            List<Punishment> activeBans = bans.stream()
                     .filter(p -> p.getType().isBan() && p.isActive() && !p.isExpired())
                     .sorted((a, b) -> Long.compare(b.getCreatedTime(), a.getCreatedTime()))
                     .toList();
 
             int maxPage = Math.max(1, (int) Math.ceil((double) activeBans.size() / ENTRIES_PER_PAGE));
-            int currentPage = finalPage > maxPage ? maxPage : finalPage;
+            int currentPage = Math.min(finalPage, maxPage);
 
             int startIndex = (currentPage - 1) * ENTRIES_PER_PAGE;
             int endIndex = Math.min(startIndex + ENTRIES_PER_PAGE, activeBans.size());
@@ -79,7 +76,10 @@ public class BanlistCommand extends CommandBase {
                     Placeholder.unparsed("page", String.valueOf(currentPage)),
                     Placeholder.unparsed("maxpage", String.valueOf(maxPage))));
 
-            scheduler.runTask(() -> lines.forEach(sender::sendMessage));
+            runForSender(feedbackSender, liveSender -> lines.forEach(liveSender::sendMessage));
+        }).exceptionally(throwable -> {
+            handlePunishmentError(throwable, feedbackSender, null);
+            return null;
         });
 
         return true;

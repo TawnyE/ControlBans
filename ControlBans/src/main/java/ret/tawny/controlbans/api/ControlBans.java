@@ -45,7 +45,7 @@ public interface ControlBans {
 
     /**
      * @param uuid player UUID
-     * @return all recorded punishments for the player, newest first
+     * @return up to 1,000 recorded punishments for the player, newest first
      */
     CompletableFuture<List<ApiPunishment>> getHistory(UUID uuid);
 

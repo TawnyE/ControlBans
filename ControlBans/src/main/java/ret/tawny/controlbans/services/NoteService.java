@@ -11,12 +11,14 @@ import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class NoteService {
 
     private final ControlBansPlugin plugin;
     private final StorageInterface storage;
+    private final Map<UUID, CompletableFuture<?>> noteStripes = new ConcurrentHashMap<>();
 
     public NoteService(ControlBansPlugin plugin) {
         this.plugin = plugin;
@@ -40,7 +42,7 @@ public class NoteService {
                 for (Map.Entry<UUID, List<PlayerNote>> entry : loaded.entrySet()) {
                     UUID targetUuid = entry.getKey();
                     for (PlayerNote note : entry.getValue()) {
-                        all = all.thenCompose(v -> storage.addNote(targetUuid, note.staffName(), note.noteText(), note.timestamp()));
+                        all = all.thenCompose(v -> storeNote(targetUuid, note.staffName(), note.noteText(), note.timestamp()));
                     }
                 }
                 all.thenRun(() -> {
@@ -59,7 +61,40 @@ public class NoteService {
     }
 
     public CompletableFuture<Void> addNote(UUID targetUuid, String staffName, String noteText) {
-        return storage.addNote(targetUuid, staffName, noteText, System.currentTimeMillis());
+        if (!plugin.getConfigManager().isNotesEnabled()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("notes-disabled"));
+        }
+        return withNoteStripe(targetUuid, () -> {
+            int maximum = plugin.getConfigManager().getNotesMaxPerPlayer();
+            return storage.getNotes(targetUuid).thenCompose(notes -> {
+                if (notes.size() >= maximum) {
+                    return CompletableFuture.failedFuture(new IllegalStateException("notes-limit"));
+                }
+                return storeNote(targetUuid, staffName, noteText, System.currentTimeMillis());
+            });
+        });
+    }
+
+    private CompletableFuture<Void> storeNote(UUID targetUuid, String staffName, String noteText, long timestamp) {
+        return storage.addNote(targetUuid, staffName, noteText, timestamp);
+    }
+
+    private <T> CompletableFuture<T> withNoteStripe(UUID uuid,
+            java.util.function.Supplier<CompletableFuture<T>> action) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        noteStripes.compute(uuid, (key, tail) -> {
+            CompletableFuture<?> previous = tail != null ? tail : CompletableFuture.completedFuture(null);
+            CompletableFuture<T> next = previous.handle((value, error) -> null)
+                    .thenCompose(ignored -> action.get());
+            next.whenComplete((value, error) -> {
+                if (error != null) result.completeExceptionally(error);
+                else result.complete(value);
+            });
+            return next.handle((value, error) -> null);
+        });
+        result.whenComplete((value, error) ->
+                noteStripes.computeIfPresent(uuid, (key, current) -> current.isDone() ? null : current));
+        return result;
     }
 
     public CompletableFuture<Boolean> removeNote(UUID targetUuid, int index) {

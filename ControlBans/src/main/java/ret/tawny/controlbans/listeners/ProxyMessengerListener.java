@@ -45,6 +45,8 @@ public class ProxyMessengerListener implements PluginMessageListener {
 
             if ("INVALIDATE_CACHE".equals(action)) {
                 handleCacheInvalidation(json);
+            } else if ("INVALIDATE_IP_CACHE".equals(action)) {
+                handleIpCacheInvalidation(json);
             }
         } catch (IOException | JsonParseException e) {
             plugin.getLogger().log(Level.WARNING, "Failed to handle incoming plugin message from proxy.", e);
@@ -71,5 +73,15 @@ public class ProxyMessengerListener implements PluginMessageListener {
         } catch (IllegalArgumentException e) {
             plugin.getLogger().warning("Received invalid UUID for cache invalidation from proxy.");
         }
+    }
+
+    private void handleIpCacheInvalidation(JsonObject json) {
+        if (!json.has("ip")) {
+            plugin.getLogger().warning("Received malformed IP cache invalidation message from proxy.");
+            return;
+        }
+        String ip = json.get("ip").getAsString();
+        plugin.getPunishmentService().invalidateIpFromProxy(ip);
+        plugin.getLogger().fine("Received instruction from proxy to invalidate IP-wide punishment state.");
     }
 }

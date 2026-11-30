@@ -1,10 +1,10 @@
 package ret.tawny.controlbans.commands;
 
-import org.bukkit.OfflinePlayer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.services.EscalationService;
+import ret.tawny.controlbans.services.PlayerResolver.TargetSnapshot;
 
 import java.util.List;
 import java.util.Optional;
@@ -41,12 +41,17 @@ public class PunishCommand extends CommandBase {
 
         String targetName = args[0];
 
-        // Optional shortcut: /punish <player> <presetId> [notes...] applies the
-        // preset directly with the BOTH category (all of its actions).
+        // Optional shortcut: /punish <player> <offenceId|presetId> [notes...]
+        // applies the offence directly with the tier that fits the player's
+        // own history.
         if (args.length >= 2) {
-            Optional<EscalationService.Preset> presetOpt = plugin.getEscalationService().byId(args[1]);
-            if (presetOpt.isPresent()) {
-                EscalationService.Preset preset = presetOpt.get();
+            String id = args[1];
+            Optional<ret.tawny.controlbans.model.Offence> offenceOpt =
+                    plugin.getEscalationService().getCatalogue().byId(id);
+            Optional<EscalationService.Preset> presetOpt =
+                    offenceOpt.isPresent() ? Optional.empty() : plugin.getEscalationService().byId(id);
+
+            if (offenceOpt.isPresent() || presetOpt.isPresent()) {
                 String notes = null;
                 if (args.length >= 3) {
                     StringJoiner sj = new StringJoiner(" ");
@@ -57,20 +62,37 @@ public class PunishCommand extends CommandBase {
                     if (!joined.isEmpty()) notes = joined;
                 }
                 final String finalNotes = notes;
-                final CommandSender staff = sender;
-                resolveTarget(targetName).thenAccept(target -> {
-                    if (target == null) {
-                        scheduler.runTask(() -> staff.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
-                        return;
-                    }
-                    plugin.getEscalationService().applyPreset(staff, targetName, preset, EscalationService.Category.BOTH, finalNotes, false)
-                            .whenComplete((unused, throwable) -> {
+                final SenderSnapshot feedbackSender = snapshotSender(sender);
+                if (offenceOpt.isPresent()) {
+                    ret.tawny.controlbans.model.Offence offence = offenceOpt.get();
+                    plugin.getEscalationService().applyOffence(sender, targetName, offence, -1, finalNotes, false)
+                            .whenComplete((result, throwable) -> {
                                 if (throwable != null) {
                                     Throwable cause = throwable.getCause() != null ? throwable.getCause() : throwable;
-                                    scheduler.runTask(() -> handlePunishmentError(cause, staff, targetName));
+                                    handlePunishmentError(cause, feedbackSender, targetName);
+                                    return;
                                 }
+                                if (!result.succeeded()) {
+                                    String error = result.error() != null ? result.error() : "nothing could be applied";
+                                    sendToSender(feedbackSender, locale.getMessage("escalation.error",
+                                            net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("error", error)));
+                                    return;
+                                }
+                                sendToSender(feedbackSender, locale.getMessage("escalation.applied",
+                                        net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("player", targetName),
+                                        net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("preset", offence.plainName()),
+                                        net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed("count", String.valueOf(result.applied()))));
                             });
-                });
+                    return true;
+                }
+                EscalationService.Preset preset = presetOpt.get();
+                plugin.getEscalationService().applyPreset(sender, targetName, preset, EscalationService.Category.BOTH, finalNotes, false)
+                        .whenComplete((unused, throwable) -> {
+                            if (throwable != null) {
+                                Throwable cause = throwable.getCause() != null ? throwable.getCause() : throwable;
+                                handlePunishmentError(cause, feedbackSender, targetName);
+                            }
+                        });
                 return true;
             }
         }
@@ -81,18 +103,23 @@ public class PunishCommand extends CommandBase {
             return true;
         }
 
-        resolveTarget(targetName).thenAccept(target -> {
-            if (target == null) {
-                scheduler.runTask(() -> player.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        resolveTarget(targetName).whenComplete((target, throwable) -> {
+            if (throwable != null || target == null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return;
             }
-            scheduler.runTask(() -> plugin.getPunishUiManager().open(player, target));
+            runForSender(feedbackSender, liveSender -> {
+                if (liveSender instanceof Player livePlayer) {
+                    plugin.getPunishUiManager().open(livePlayer, target);
+                }
+            });
         });
         return true;
     }
 
-    private CompletableFuture<OfflinePlayer> resolveTarget(String name) {
-        return plugin.getPunishmentService().getPlayerResolver().getOfflineTarget(name);
+    private CompletableFuture<TargetSnapshot> resolveTarget(String name) {
+        return plugin.getPunishmentService().getPlayerResolver().getTargetSnapshot(name);
     }
 
     @Override
@@ -100,8 +127,14 @@ public class PunishCommand extends CommandBase {
         if (args.length == 1) return getPlayerSuggestions(args[0]);
         if (args.length == 2) {
             String query = args[1].toLowerCase();
-            return plugin.getEscalationService().getPresets().stream()
+            java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+            plugin.getEscalationService().getCatalogue().offences().stream()
+                    .map(ret.tawny.controlbans.model.Offence::id)
+                    .forEach(ids::add);
+            plugin.getEscalationService().getPresets().stream()
                     .map(EscalationService.Preset::id)
+                    .forEach(ids::add);
+            return ids.stream()
                     .filter(id -> id.startsWith(query))
                     .collect(java.util.stream.Collectors.toList());
         }

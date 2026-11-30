@@ -12,6 +12,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.menus.ControlBansHolder;
+import ret.tawny.controlbans.services.PlayerResolver;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,7 +36,7 @@ public class OnlinePlayersGuiManager {
         private final UUID viewerUuid;
         private final int page;
         private final boolean reporting;
-        private final Map<Integer, UUID> slotTargets = new HashMap<>();
+        private final Map<Integer, PlayerResolver.TargetSnapshot> slotTargets = new HashMap<>();
 
         public OnlinePlayersHolder(UUID viewerUuid, int page) {
             this(viewerUuid, page, false);
@@ -57,11 +58,11 @@ public class OnlinePlayersGuiManager {
 
         public boolean isReporting() { return reporting; }
 
-        public void mapSlotToTarget(int slot, UUID targetUuid) {
-            slotTargets.put(slot, targetUuid);
+        public void mapSlotToTarget(int slot, PlayerResolver.TargetSnapshot target) {
+            slotTargets.put(slot, target);
         }
 
-        public UUID getTargetUuid(int slot) {
+        public PlayerResolver.TargetSnapshot getTargetAt(int slot) {
             return slotTargets.get(slot);
         }
     }
@@ -74,25 +75,50 @@ public class OnlinePlayersGuiManager {
         openOnlinePlayers(viewer, page, false);
     }
 
+    public void openReportPicker(Player viewer) {
+        openReportPicker(viewer, 1);
+    }
+
     public void openReportPicker(Player viewer, int page) {
         openOnlinePlayers(viewer, page, true);
     }
 
     private void openOnlinePlayers(Player viewer, int page, boolean reporting) {
-        Player[] onlinePlayers = Bukkit.getOnlinePlayers().toArray(new Player[0]);
-        int maxPage = Math.max(1, (int) Math.ceil((double) onlinePlayers.length / ITEMS_PER_PAGE));
+        if (viewer == null) return;
+
+        UUID viewerId = viewer.getUniqueId();
+        GuiContext.captureOnlinePlayers(plugin).whenComplete((players, throwable) -> {
+            if (throwable != null) {
+                plugin.getLogger().warning("Failed to capture online players for GUI: " + throwable.getMessage());
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                        liveViewer.sendMessage(plugin.getLocaleManager().getMessage("errors.database-error")));
+                return;
+            }
+
+            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                    showOnlinePlayers(liveViewer, page, reporting, players));
+        });
+    }
+
+    private void showOnlinePlayers(Player viewer,
+                                   int page,
+                                   boolean reporting,
+                                   List<GuiContext.OnlinePlayerSnapshot> onlinePlayers) {
+        int maxPage = Math.max(1, (int) Math.ceil((double) onlinePlayers.size() / ITEMS_PER_PAGE));
         int currentPage = Math.max(1, Math.min(page, maxPage));
 
         OnlinePlayersHolder holder = new OnlinePlayersHolder(viewer.getUniqueId(), currentPage, reporting);
-        Inventory inv = Bukkit.createInventory(holder, reporting ? 54 : 54, reporting ? REPORT_TITLE : TITLE);
+        Inventory inv = Bukkit.createInventory(holder, 54, reporting ? REPORT_TITLE : TITLE);
 
         int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, onlinePlayers.length);
+        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, onlinePlayers.size());
 
         for (int i = startIndex; i < endIndex; i++) {
+            GuiContext.OnlinePlayerSnapshot target = onlinePlayers.get(i);
             int slot = i - startIndex;
-            inv.setItem(slot, createPlayerItem(onlinePlayers[i], reporting));
-            holder.mapSlotToTarget(slot, onlinePlayers[i].getUniqueId());
+            inv.setItem(slot, createPlayerItem(target, reporting));
+            holder.mapSlotToTarget(slot,
+                    new PlayerResolver.TargetSnapshot(target.uuid(), target.name()));
         }
 
         inv.setItem(45, currentPage > 1 ? createNavItem("<yellow>Previous Page</yellow>") : createFiller());
@@ -107,43 +133,46 @@ public class OnlinePlayersGuiManager {
         viewer.openInventory(inv);
     }
 
-    private ItemStack createPlayerItem(Player player, boolean reporting) {
+    private ItemStack createPlayerItem(GuiContext.OnlinePlayerSnapshot player, boolean reporting) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
-        try { meta.setOwningPlayer(player); } catch (Exception ignored) {}
+        if (meta != null) {
+            if (player.profile() != null) {
+                try {
+                    meta.setOwnerProfile(player.profile());
+                } catch (Exception ignored) {
+                }
+            }
 
-        String safeName = player.getName() == null ? "Unknown" : player.getName().replace("<", "\\<");
-        String safeWorld = player.getWorld() == null || player.getWorld().getName() == null
-                ? "Unknown" : player.getWorld().getName().replace("<", "\\<");
+            String safeName = player.name() == null ? "Unknown" : player.name().replace("<", "\\<");
+            String safeWorld = player.world() == null ? "Unknown" : player.world().replace("<", "\\<");
 
-        meta.displayName(MiniMessage.miniMessage().deserialize("<white><bold>" + safeName + "</bold></white>")
-                .decoration(TextDecoration.ITALIC, false));
+            meta.displayName(MiniMessage.miniMessage().deserialize("<white><bold>" + safeName + "</bold></white>")
+                    .decoration(TextDecoration.ITALIC, false));
 
-        List<Component> lore = new ArrayList<>();
-        lore.add(MiniMessage.miniMessage().deserialize("<gray>Real Name: <white>" + safeName + "</white></gray>")
-                .decoration(TextDecoration.ITALIC, false));
-        try {
-            int ping = player.getPing();
-            lore.add(MiniMessage.miniMessage().deserialize("<gray>Ping: <white>" + ping + "ms</white></gray>")
+            List<Component> lore = new ArrayList<>();
+            lore.add(MiniMessage.miniMessage().deserialize("<gray>Real Name: <white>" + safeName + "</white></gray>")
                     .decoration(TextDecoration.ITALIC, false));
-        } catch (Exception ignored) {}
-        lore.add(MiniMessage.miniMessage().deserialize("<gray>World: <white>" + safeWorld + "</white></gray>")
-                .decoration(TextDecoration.ITALIC, false));
-        lore.add(Component.empty());
-        if (reporting) {
-            lore.add(MiniMessage.miniMessage().deserialize("<green>Left-click</green> <gray>to report this player</gray>")
+            lore.add(MiniMessage.miniMessage().deserialize("<gray>Ping: <white>" + player.ping() + "ms</white></gray>")
                     .decoration(TextDecoration.ITALIC, false));
-            lore.add(MiniMessage.miniMessage().deserialize("<aqua>Right-click</aqua> <gray>to view history</gray>")
+            lore.add(MiniMessage.miniMessage().deserialize("<gray>World: <white>" + safeWorld + "</white></gray>")
                     .decoration(TextDecoration.ITALIC, false));
-        } else {
-            lore.add(MiniMessage.miniMessage().deserialize("<green>Left-click</green> <gray>to punish</gray>")
-                    .decoration(TextDecoration.ITALIC, false));
-            lore.add(MiniMessage.miniMessage().deserialize("<aqua>Right-click</aqua> <gray>to view history</gray>")
-                    .decoration(TextDecoration.ITALIC, false));
+            lore.add(Component.empty());
+            if (reporting) {
+                lore.add(MiniMessage.miniMessage().deserialize("<green>Left-click</green> <gray>to report this player</gray>")
+                        .decoration(TextDecoration.ITALIC, false));
+                lore.add(MiniMessage.miniMessage().deserialize("<aqua>Right-click</aqua> <gray>to view history</gray>")
+                        .decoration(TextDecoration.ITALIC, false));
+            } else {
+                lore.add(MiniMessage.miniMessage().deserialize("<green>Left-click</green> <gray>to punish</gray>")
+                        .decoration(TextDecoration.ITALIC, false));
+                lore.add(MiniMessage.miniMessage().deserialize("<aqua>Right-click</aqua> <gray>to view history</gray>")
+                        .decoration(TextDecoration.ITALIC, false));
+            }
+
+            meta.lore(lore);
+            head.setItemMeta(meta);
         }
-
-        meta.lore(lore);
-        head.setItemMeta(meta);
         return head;
     }
 

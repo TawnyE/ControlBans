@@ -187,24 +187,6 @@ gui:
     prompt-example-duration: "<#B0B0B0>Example: 1d Hacking"
     prompt-cancel: "<#B0B0B0>Type 'cancel' to abort."
     prompt-cancelled: "<#FF6B6B>Cancelled."
-  punish-dialog:
-    category-title: "<red>⛏ Punish · <player></red>"
-    category-body: "<gray>Select a category. Options outside your rank or duration limit are disabled.</gray>"
-    category-text: "✎ In-game chat"
-    category-text-tooltip: "<gray>Punish text chat offenses.</gray>"
-    category-voice: "☎ Voice chat"
-    category-voice-tooltip: "<gray>Punish voice chat offenses.</gray>"
-    category-both: "⚔ Chat & Voice"
-    category-both-tooltip: "<gray>Apply every action of the preset (text + voice).</gray>"
-    preset-title: "<red>⚖ <category> · <player></red>"
-    preset-body: "<gray>Select an offense. Everything in the preset is applied at once. Add notes below.</gray>"
-    preset-actions-list: "<dark_gray>Actions: <gray><actions>"
-    preset-click-hint: "<gray>Click to select</gray>"
-    notes-prompt: "<gray>Optional notes (leave empty or type '<yellow>skip</yellow>' for none):"
-    notes-skip: "skip"
-    no-presets: "<#FF6B6B>No escalation presets are configured."
-    session-expired: "<#FF6B6B>Your punish session expired. Re-open the menu with /punish <player>."
-
 admin:
   rollback:
     start: "<#FFD93D>Rollback >> <#B0B0B0>Scanning punishments by <white><staff><#B0B0B0> from the last <white><duration><#B0B0B0>..."

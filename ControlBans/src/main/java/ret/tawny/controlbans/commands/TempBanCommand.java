@@ -67,14 +67,15 @@ public class TempBanCommand extends CommandBase {
                 return true;
             }
 
+            SenderSnapshot feedbackSender = snapshotSender(sender);
             punishmentService.tempBanPlayer(targetName, duration, reason, getSenderUuid(sender), sender.getName(), silent, false)
                     .whenComplete((appliedDuration, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, targetName);
+                            handlePunishmentError(throwable, feedbackSender, targetName);
                         } else {
                             long shown = appliedDuration != null ? appliedDuration : duration;
                             String shownStr = shown == -1 ? "permanent" : TimeUtil.formatDuration(shown);
-                            sender.sendMessage(locale.getMessage("success.tempban",
+                            sendToSender(feedbackSender, locale.getMessage("success.tempban",
                                     playerPlaceholder(targetName),
                                     durationPlaceholder(shownStr)
                             ));
@@ -94,17 +95,18 @@ public class TempBanCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         for (String target : targets) {
             final long requestedDuration = duration;
             punishmentService.tempBanPlayer(target, requestedDuration, reason, staffUuid, staffName, silent, false)
                     .whenComplete((appliedDuration, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, target);
+                            handlePunishmentError(throwable, feedbackSender, target);
                         } else {
                             long shown = appliedDuration != null ? appliedDuration : requestedDuration;
                             String shownStr = shown == -1 ? "permanent" : TimeUtil.formatDuration(shown);
-                            sender.sendMessage(locale.getMessage("success.tempban",
+                            sendToSender(feedbackSender, locale.getMessage("success.tempban",
                                     playerPlaceholder(target),
                                     durationPlaceholder(shownStr)
                             ));

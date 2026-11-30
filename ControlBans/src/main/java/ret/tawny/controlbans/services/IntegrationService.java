@@ -86,38 +86,8 @@ public class IntegrationService {
         }
 
         Map<String, String> placeholders = (p != null) ? createPlaceholdersFromPunishment(p) : (extraPlaceholders != null ? extraPlaceholders : new HashMap<>());
-        
-        JsonObject payload = new JsonObject();
-        JsonArray embeds = new JsonArray();
-        JsonObject embed = new JsonObject();
 
-        embed.addProperty("title", replacePlaceholders(msgConfig.getString("title", ""), placeholders));
-        embed.addProperty("description", replacePlaceholders(msgConfig.getString("description", ""), placeholders));
-        
-        String colorStr = msgConfig.getString("color", "#FFFFFF").replace("#", "");
-        try {
-            embed.addProperty("color", Integer.parseInt(colorStr, 16));
-        } catch (Exception ignored) {}
-
-        String footer = msgConfig.getString("footer");
-        if (footer != null && !footer.isEmpty()) {
-            JsonObject footerObj = new JsonObject();
-            footerObj.addProperty("text", replacePlaceholders(footer, placeholders));
-            embed.add("footer", footerObj);
-        }
-
-        JsonArray fields = new JsonArray();
-        List<Map<?, ?>> fieldList = msgConfig.getMapList("fields");
-        for (Map<?, ?> fieldData : fieldList) {
-            JsonObject field = new JsonObject();
-            field.addProperty("name", replacePlaceholders(String.valueOf(fieldData.get("name")), placeholders));
-            field.addProperty("value", replacePlaceholders(String.valueOf(fieldData.get("value")), placeholders));
-            field.addProperty("inline", fieldData.get("inline") instanceof Boolean && (Boolean) fieldData.get("inline"));
-            fields.add(field);
-        }
-        embed.add("fields", fields);
-        embeds.add(embed);
-        payload.add("embeds", embeds);
+        JsonObject payload = buildWebhookPayload(msgConfig, placeholders);
 
         CompletableFuture.runAsync(() -> {
             HttpURLConnection conn = null;
@@ -152,6 +122,63 @@ public class IntegrationService {
         }, executor);
     }
 
+    /**
+     * Builds the Discord webhook payload for one message configuration.
+     *
+     * <p>Pure and static on purpose: the payload is the part that is easy to
+     * get wrong (colours, fields, footer, placeholders), so it is unit tested
+     * without a server and without a live webhook.</p>
+     *
+     * @param msgConfig    the {@code integrations.discord.messages.<type>} section
+     * @param placeholders the placeholder map ({@code {player}}, {@code {staff}} …)
+     * @return the payload that is posted to the webhook
+     */
+    public static JsonObject buildWebhookPayload(ConfigurationSection msgConfig, Map<String, String> placeholders) {
+        Map<String, String> values = placeholders == null ? new HashMap<>() : placeholders;
+
+        JsonObject payload = new JsonObject();
+        JsonArray embeds = new JsonArray();
+        JsonObject embed = new JsonObject();
+
+        embed.addProperty("title", replacePlaceholders(msgConfig.getString("title", ""), values));
+        embed.addProperty("description", replacePlaceholders(msgConfig.getString("description", ""), values));
+
+        String colorStr = msgConfig.getString("color", "#FFFFFF").replace("#", "");
+        try {
+            embed.addProperty("color", Integer.parseInt(colorStr, 16));
+        } catch (Exception ignored) {}
+
+        String footer = msgConfig.getString("footer");
+        if (footer != null && !footer.isEmpty()) {
+            JsonObject footerObj = new JsonObject();
+            footerObj.addProperty("text", replacePlaceholders(footer, values));
+            embed.add("footer", footerObj);
+        }
+
+        JsonArray fields = new JsonArray();
+        List<Map<?, ?>> fieldList = msgConfig.getMapList("fields");
+        for (Map<?, ?> fieldData : fieldList) {
+            JsonObject field = new JsonObject();
+            field.addProperty("name", replacePlaceholders(String.valueOf(fieldData.get("name")), values));
+            field.addProperty("value", replacePlaceholders(String.valueOf(fieldData.get("value")), values));
+            field.addProperty("inline", fieldData.get("inline") instanceof Boolean && (Boolean) fieldData.get("inline"));
+            fields.add(field);
+        }
+        embed.add("fields", fields);
+        embeds.add(embed);
+        payload.add("embeds", embeds);
+        return payload;
+    }
+
+    /** Replaces the {@code {placeholder}} tokens inside a text. */
+    public static String replacePlaceholders(String text, Map<String, String> placeholders) {
+        if (text == null || text.isEmpty() || placeholders == null || placeholders.isEmpty()) return text != null ? text : "";
+        for (Map.Entry<String, String> entry : placeholders.entrySet()) {
+            text = text.replace(entry.getKey(), entry.getValue());
+        }
+        return text;
+    }
+
     private void sendViaDiscordSRV(Punishment p, String configKey, Map<String, String> extraPlaceholders, ConfigurationSection msgConfig) {
         try {
             String channelId = msgConfig.getString("channel");
@@ -178,14 +205,6 @@ public class IntegrationService {
         } catch (NoClassDefFoundError | Exception e) {
             plugin.getLogger().log(Level.WARNING, "DiscordSRV message send failed (is DiscordSRV up to date?)", e);
         }
-    }
-
-    private String replacePlaceholders(String text, Map<String, String> placeholders) {
-        if (text == null || text.isEmpty() || placeholders == null || placeholders.isEmpty()) return text != null ? text : "";
-        for (Map.Entry<String, String> entry : placeholders.entrySet()) {
-            text = text.replace(entry.getKey(), entry.getValue());
-        }
-        return text;
     }
 
     private Map<String, String> createPlaceholdersFromPunishment(Punishment p) {

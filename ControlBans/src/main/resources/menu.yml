@@ -1,0 +1,196 @@
+# ==============================================================================
+# CONTROLBANS — THE /punish MENU
+# ==============================================================================
+# This file decides HOW the punishment menu looks. It never decides WHAT can
+# be punished — that stays in offences.yml. The split means you can restyle
+# the whole menu without touching a single punishment, and remove an offence
+# without losing your layout.
+#
+#   offences.yml  →  the categories, the offences and their escalation ladders
+#   menu.yml      →  the screens, the slots, the icons, the buttons
+#   locales/*.yml →  the wording (every text can be overridden here as well)
+#
+# ── WHAT YOU CAN CHANGE HERE ──────────────────────────────────────────────────
+#   • remove a category or an offence from the menu (hidden: true)
+#   • rename them, give them a different icon, sprite or player head
+#   • move them to a different slot, reorder them, change the screen size
+#   • hide the back / close / page buttons or move them
+#   • hide single pieces of information (the history count, the notes prompt,
+#     the "recommended" marker, the ladder preview, the offence count)
+#   • change the dialog width, the icon size and the number of columns
+#
+# ── MINI MESSAGES ─────────────────────────────────────────────────────────────
+#   Every text is a MiniMessage string. The colour tags of the theme work
+#   here as well: <accent> <text> <muted> <warning> <danger> <success>.
+#   These placeholders are available:
+#     <player>    the name of the player being punished
+#     <category>  the name of the chosen category
+#     <offence>   the name of the chosen offence
+#   Leave a title or a body empty to use the wording from the locale file.
+#
+# ── OVERRIDES ─────────────────────────────────────────────────────────────────
+#   An override changes ONE entry of the menu without touching offences.yml.
+#   Every field is optional — a field you leave out is inherited from
+#   offences.yml. The nesting mirrors the ids, because a dot inside a YAML
+#   key is a path separator for Bukkit:
+#
+#     overrides:
+#       chat:              # the category "chat"
+#         spamming:        # the offence "chat.spamming"
+#           name: "..."     # its label in the menu
+#           icon: BOOK      # its inventory icon
+#           slot: 3         # the exact slot it is placed in
+#
+# ── REMOVING OR HIDING ITEMS ─────────────────────────────────────────────────
+#   • Don't want an entry showing up? Just set "enabled: false" or "hidden: true" on it.
+#   • If you delete a default setting, the plugin will put it back on restart
+#     unless you set "auto-update: false" below, or list the path under "removed: []".
+# ==============================================================================
+
+# Set to false if you want the plugin to NEVER re-add any default settings or buttons you deleted.
+auto-update: true
+
+# Paths the owner deleted on purpose (never re-added from bundled defaults).
+removed: []
+
+menu:
+  screens:
+    # ── SCREEN 1: THE CATEGORIES ─────────────────────────────────────────────
+    categories:
+      # The title of the first screen. Empty = use the locale file.
+      title: ""
+      # The text below the title (dialogs only). Empty = use the locale file.
+      body: ""
+      # The size of the inventory screen: 9, 18, 27, 36, 45 or 54.
+      size: 27
+      # The slots the category buttons are placed in, in order.
+      # A list ("[10, 11, 12]") and a range ("10-16") both work.
+      slots: "10-16"
+      # Where the control buttons sit on this screen. Delete a line to hide
+      # that button on this screen.
+      control-slots:
+        close: 22
+      # Menu-only overrides of the categories.
+      overrides:
+        # chat:
+        #   name: "<text>Chat</text>"
+        #   description: "<muted>Text chat offences.</muted>"
+        #   icon: WRITABLE_BOOK
+        #   sprite: "item/writable_book"
+        #   head: ""
+        #   permission: ""
+        #   hidden: false
+        #   slot: 10
+
+    # ── SCREEN 2: THE OFFENCES ───────────────────────────────────────────────
+    offences:
+      title: ""
+      body: ""
+      size: 54
+      slots: "0-44"
+      control-slots:
+        previous: 45
+        back: 48
+        close: 49
+        next: 53
+      overrides:
+        # chat:
+        #   spamming:
+        #     name: "<text>Spamming</text>"
+        #     description: "<muted>Flooding the chat.</muted>"
+        #     icon: ORANGE_CANDLE
+        #     sprite: "item/orange_candle"
+        #     head: ""
+        #     permission: ""
+        #     hidden: false
+        #     slot: 0
+
+    # ── SCREEN 3: THE ESCALATION TIERS ───────────────────────────────────────
+    tiers:
+      title: ""
+      body: ""
+      size: 54
+      slots: "0-44"
+      control-slots:
+        back: 48
+        close: 49
+      overrides:
+        # chat:
+        #   spamming:
+        #     0:
+        #       name: "First offence"
+        #       icon: ORANGE_CANDLE
+        #       sprite: "item/orange_candle"
+        #       head: ""
+        #       hidden: false
+        #       slot: 0
+
+  # ── THE CONTROL BUTTONS ────────────────────────────────────────────────────
+  # The back, close and page buttons. "enabled: false" hides a button on
+  # every screen, a missing "control-slots" entry hides it on one screen.
+  # An empty icon inherits the icon from the theme (config.yml → dialog.icons).
+  controls:
+    back:
+      enabled: true
+      icon: ""
+      sprite: ""
+      head: ""
+      # Empty = use the wording from the locale file.
+      name: ""
+      description: ""
+    close:
+      enabled: true
+      icon: ""
+      sprite: ""
+      head: ""
+      name: ""
+      description: ""
+    previous:
+      enabled: true
+      icon: ""
+      sprite: ""
+      head: ""
+      name: ""
+      description: ""
+    next:
+      enabled: true
+      icon: ""
+      sprite: ""
+      head: ""
+      name: ""
+      description: ""
+
+  # ── OPTIONAL PARTS OF THE MENU ─────────────────────────────────────────────
+  # Set a value to false to hide that piece of information.
+  elements:
+    # The "★ Recommended" marker on the tier that fits the player's history.
+    recommended-marker: true
+    # The "Locked — your rank allows at most …" lines.
+    locked-marker: true
+    # The "Previous offences in the last N days" line.
+    history-count: true
+    # The "9 offence(s)" line on the category buttons.
+    offence-count: true
+    # The "Ladder: …" line on the offence buttons.
+    tier-ladder: true
+    # The optional notes field before a punishment is applied.
+    notes-prompt: true
+    # The "Click to select" hint at the bottom of every tooltip.
+    click-hint: true
+
+  # ── THE BACKGROUND OF THE INVENTORY SCREENS ────────────────────────────────
+  appearance:
+    # The material of the empty slots.
+    filler: BLACK_STAINED_GLASS_PANE
+    # The (hidden) name of the filler item.
+    filler-name: " "
+
+  # ── THE LAYOUT OF THE PAPER DIALOGS ────────────────────────────────────────
+  # Only used on servers with the dialog API (Paper 1.21.7+).
+  dialog:
+    # The width of a dialog button.
+    button-width: 250
+    # The size of the item shown above the buttons.
+    icon-size: 24
+    # How many buttons sit next to each other.
+    columns: 2

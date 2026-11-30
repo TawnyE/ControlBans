@@ -40,29 +40,34 @@ public class MainMenuGuiManager {
     }
 
     public void openMainMenu(Player player) {
-        Inventory inv = Bukkit.createInventory(new MainMenuHolder(player.getUniqueId()), 27, TITLE);
+        if (player == null) return;
 
-        inv.setItem(11, createNavItem(Material.PLAYER_HEAD, "<green><bold>Online Players</bold></green>",
-                "<gray>View and punish online players</gray>", "<yellow>Click to open</yellow>"));
+        UUID viewerId = player.getUniqueId();
+        plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player livePlayer) -> {
+            Inventory inv = Bukkit.createInventory(new MainMenuHolder(livePlayer.getUniqueId()), 27, TITLE);
 
-        inv.setItem(12, createNavItem(Material.BOOK, "<blue><bold>Player History</bold></blue>",
-                "<gray>Lookup punishment history for any player</gray>", "<yellow>Click to search</yellow>"));
+            inv.setItem(11, createNavItem(Material.PLAYER_HEAD, "<green><bold>Online Players</bold></green>",
+                    "<gray>View and punish online players</gray>", "<yellow>Click to open</yellow>"));
 
-        inv.setItem(14, createNavItem(Material.SHIELD, "<light_purple><bold>Staff History</bold></light_purple>",
-                "<gray>Review staff punishment logs</gray>", "<yellow>Click to open</yellow>"));
+            inv.setItem(12, createNavItem(Material.BOOK, "<blue><bold>Player History</bold></blue>",
+                    "<gray>Lookup punishment history for any player</gray>", "<yellow>Click to search</yellow>"));
 
-        inv.setItem(15, createNavItem(Material.PAPER, "<red><bold>Global Reports</bold></red>",
-                "<gray>Manage the report queue</gray>", "<yellow>Click to open</yellow>"));
+            inv.setItem(14, createNavItem(Material.SHIELD, "<light_purple><bold>Staff History</bold></light_purple>",
+                    "<gray>Review staff punishment logs</gray>", "<yellow>Click to open</yellow>"));
 
-        inv.setItem(22, createNavItem(Material.COMPARATOR, "<aqua><bold>Admin Settings</bold></aqua>",
-                "<gray>Edit live configuration</gray>", "<yellow>Click to open</yellow>"));
+            inv.setItem(15, createNavItem(Material.PAPER, "<red><bold>Global Reports</bold></red>",
+                    "<gray>Manage the report queue</gray>", "<yellow>Click to open</yellow>"));
 
-        ItemStack filler = createFiller();
-        for (int i = 0; i < 27; i++) {
-            if (inv.getItem(i) == null) inv.setItem(i, filler);
-        }
+            inv.setItem(22, createNavItem(Material.COMPARATOR, "<aqua><bold>Admin Settings</bold></aqua>",
+                    "<gray>Edit live configuration</gray>", "<yellow>Click to open</yellow>"));
 
-        player.openInventory(inv);
+            ItemStack filler = createFiller();
+            for (int i = 0; i < 27; i++) {
+                if (inv.getItem(i) == null) inv.setItem(i, filler);
+            }
+
+            livePlayer.openInventory(inv);
+        });
     }
 
     private ItemStack createNavItem(Material material, String displayName, String description, String action) {

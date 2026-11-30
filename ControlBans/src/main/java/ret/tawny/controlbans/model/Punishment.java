@@ -19,6 +19,9 @@ public class Punishment {
     private final boolean ipBan;
     private final boolean active;
     private final String templateKey;
+    private final String offenceId;
+    private final String offenceCategory;
+    private final int escalationTier;
 
     private Punishment(Builder builder) {
         this.id = builder.id;
@@ -37,6 +40,9 @@ public class Punishment {
         this.ipBan = builder.ipBan;
         this.active = builder.active;
         this.templateKey = builder.templateKey;
+        this.offenceId = builder.offenceId;
+        this.offenceCategory = builder.offenceCategory;
+        this.escalationTier = builder.escalationTier;
     }
 
     public static Builder builder() {
@@ -60,7 +66,10 @@ public class Punishment {
                 .silent(this.silent)
                 .ipBan(this.ipBan)
                 .active(this.active)
-                .templateKey(this.templateKey);
+                .templateKey(this.templateKey)
+                .offenceId(this.offenceId)
+                .offenceCategory(this.offenceCategory)
+                .escalationTier(this.escalationTier);
     }
 
     public int getId() {
@@ -127,6 +136,26 @@ public class Punishment {
         return templateKey;
     }
 
+    /** The stable id of the offence this punishment was issued for, or {@code null}. */
+    public String getOffenceId() {
+        return offenceId;
+    }
+
+    /** The category the offence lives in, or {@code null} for legacy rows. */
+    public String getOffenceCategory() {
+        return offenceCategory;
+    }
+
+    /** The zero-based escalation tier that was applied. */
+    public int getEscalationTier() {
+        return escalationTier;
+    }
+
+    /** {@code true} when this punishment carries a usable offence identity. */
+    public boolean hasOffence() {
+        return offenceId != null && !offenceId.isBlank();
+    }
+
     public boolean isPermanent() {
         return expiryTime <= 0;
     }
@@ -159,6 +188,9 @@ public class Punishment {
         private boolean ipBan;
         private boolean active = true;
         private String templateKey;
+        private String offenceId;
+        private String offenceCategory;
+        private int escalationTier;
 
         public Builder id(int id) {
             this.id = id;
@@ -237,6 +269,35 @@ public class Punishment {
 
         public Builder templateKey(String templateKey) {
             this.templateKey = templateKey;
+            return this;
+        }
+
+        public Builder offenceId(String offenceId) {
+            this.offenceId = offenceId;
+            return this;
+        }
+
+        public Builder offenceCategory(String offenceCategory) {
+            this.offenceCategory = offenceCategory;
+            return this;
+        }
+
+        public Builder escalationTier(int escalationTier) {
+            this.escalationTier = Math.max(0, escalationTier);
+            return this;
+        }
+
+        /** Copies the offence identity of the given context onto this builder. */
+        public Builder offenceContext(OffenceContext context) {
+            if (context == null) {
+                this.offenceId = null;
+                this.offenceCategory = null;
+                this.escalationTier = 0;
+                return this;
+            }
+            this.offenceId = context.offenceId();
+            this.offenceCategory = context.offenceCategory();
+            this.escalationTier = context.escalationTier();
             return this;
         }
 

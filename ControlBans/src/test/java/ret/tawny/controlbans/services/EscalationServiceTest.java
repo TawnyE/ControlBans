@@ -8,7 +8,10 @@ import ret.tawny.controlbans.model.PunishmentType;
 
 import java.io.StringReader;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -348,6 +351,22 @@ class EscalationServiceTest {
         assertTrue(EscalationService.matchesCategory(KICK, EscalationService.Category.BOTH));
         assertTrue(EscalationService.matchesCategory(VOICEMUTE, EscalationService.Category.BOTH));
         assertTrue(EscalationService.matchesCategory(TEMPVOICEMUTE, EscalationService.Category.BOTH));
+    }
+
+    @Test
+    void staffAuthorizationCopiesPermissionStateForAsyncUse() {
+        Map<String, Boolean> permissions = new HashMap<>();
+        permissions.put("controlbans.admin", true);
+
+        EscalationService.StaffAuthorization authorization = new EscalationService.StaffAuthorization(
+                UUID.randomUUID(), "Staff", false, permissions, Map.of());
+        permissions.put("controlbans.admin", false);
+        permissions.put("controlbans.ban", true);
+
+        assertTrue(authorization.hasPermission("controlbans.admin"));
+        assertFalse(authorization.hasPermission("controlbans.ban"));
+        assertThrows(UnsupportedOperationException.class,
+                () -> authorization.permissions().put("controlbans.ban", true));
     }
 
     @Test

@@ -1,9 +1,12 @@
 package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 
 import java.util.List;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 public class UnIpMuteCommand extends CommandBase {
 
@@ -25,19 +28,25 @@ public class UnIpMuteCommand extends CommandBase {
 
         String targetIp = args[0];
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         punishmentService.unmuteIpByPlayer(targetIp, getSenderUuid(sender), sender.getName())
                 .whenComplete((success, throwable) -> {
                     if (throwable != null) {
-                        if ((throwable.getMessage() != null && throwable.getMessage().contains("no-ip-on-record")) ||
-                            (throwable.getCause() != null && throwable.getCause().getMessage() != null && throwable.getCause().getMessage().contains("no-ip-on-record"))) {
-                            sender.sendMessage(locale.getMessage("errors.no-ip-on-record", playerAndTargetPlaceholders(targetIp)));
-                        } else {
-                            sender.sendMessage(locale.getMessage("errors.database-error"));
+                        Throwable root = throwable;
+                        while ((root instanceof CompletionException || root instanceof ExecutionException) && root.getCause() != null) {
+                            root = root.getCause();
                         }
-                    } else if (success) {
-                        sender.sendMessage(locale.getMessage("success.unmute_ip", ipPlaceholder(targetIp)));
+                        if (root instanceof IllegalArgumentException && "Player not found".equalsIgnoreCase(root.getMessage())) {
+                            sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetIp)));
+                        } else if (root.getMessage() != null && root.getMessage().contains("no-ip-on-record")) {
+                            sendToSender(feedbackSender, locale.getMessage("errors.no-ip-on-record", playerAndTargetPlaceholders(targetIp)));
+                        } else {
+                            handlePunishmentError(root, feedbackSender, targetIp);
+                        }
+                    } else if (Boolean.TRUE.equals(success)) {
+                        sendToSender(feedbackSender, locale.getMessage("success.unmute_ip", ipPlaceholder(targetIp)));
                     } else {
-                        sender.sendMessage(locale.getMessage("errors.ip-not-muted", ipPlaceholder(targetIp)));
+                        sendToSender(feedbackSender, locale.getMessage("errors.ip-not-muted", ipPlaceholder(targetIp)));
                     }
                 });
         return true;

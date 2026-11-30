@@ -13,6 +13,7 @@ import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 public class AppealCommand extends CommandBase {
 
@@ -50,45 +51,44 @@ public class AppealCommand extends CommandBase {
             return true;
         }
 
-        punishmentService.getActiveMute(player.getUniqueId()).whenComplete((muteOpt, throwable) -> {
+        UUID playerUuid = player.getUniqueId();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        punishmentService.getActiveMute(playerUuid).whenComplete((muteOpt, throwable) -> {
             if (throwable != null) {
-                plugin.getSchedulerAdapter().runTaskForPlayer(player, () ->
-                        player.sendMessage(locale.getMessage("appeals.error")));
+                sendToSender(feedbackSender, locale.getMessage("appeals.error"));
                 return;
             }
 
             Optional<Punishment> mute = muteOpt;
             if (mute.isEmpty()) {
-                plugin.getSchedulerAdapter().runTaskForPlayer(player, () ->
-                        player.sendMessage(locale.getMessage("appeals.not-muted")));
+                sendToSender(feedbackSender, locale.getMessage("appeals.not-muted"));
                 return;
             }
 
-            appealService.submitAppeal(mute.get(), message).whenComplete((result, error) -> {
+            Punishment activeMute = mute.get();
+            appealService.submitAppeal(activeMute, message).whenComplete((result, error) -> {
                 if (error != null || result == null) {
-                    plugin.getSchedulerAdapter().runTaskForPlayer(player, () ->
-                            player.sendMessage(locale.getMessage("appeals.error")));
+                    sendToSender(feedbackSender, locale.getMessage("appeals.error"));
                     return;
                 }
 
-                plugin.getSchedulerAdapter().runTaskForPlayer(player, () ->
-                        handleResult(player, mute.get(), result));
+                runForSender(feedbackSender, liveSender -> handleResult(liveSender, activeMute, result));
             });
         });
 
         return true;
     }
 
-    private void handleResult(Player player, Punishment punishment, AppealResult result) {
+    private void handleResult(CommandSender sender, Punishment punishment, AppealResult result) {
         AppealStatus status = result.status();
         switch (status) {
-            case ACCEPTED -> player.sendMessage(locale.getMessage("appeals.submitted",
+            case ACCEPTED -> sender.sendMessage(locale.getMessage("appeals.submitted",
                     idPlaceholder(punishment.getPunishmentId())));
-            case NOT_MUTED -> player.sendMessage(locale.getMessage("appeals.not-muted"));
-            case DISABLED -> player.sendMessage(locale.getMessage("appeals.disabled"));
-            case ON_COOLDOWN -> player.sendMessage(locale.getMessage("appeals.cooldown",
+            case NOT_MUTED -> sender.sendMessage(locale.getMessage("appeals.not-muted"));
+            case DISABLED -> sender.sendMessage(locale.getMessage("appeals.disabled"));
+            case ON_COOLDOWN -> sender.sendMessage(locale.getMessage("appeals.cooldown",
                     durationPlaceholder(result.nextAllowedAt())));
-            case LIMIT_REACHED -> player.sendMessage(locale.getMessage("appeals.limit",
+            case LIMIT_REACHED -> sender.sendMessage(locale.getMessage("appeals.limit",
                     durationPlaceholder(result.nextAllowedAt())));
         }
     }

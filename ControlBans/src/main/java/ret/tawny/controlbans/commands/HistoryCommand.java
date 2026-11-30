@@ -1,13 +1,12 @@
 package ret.tawny.controlbans.commands;
 
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
-import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.commands.gui.HistoryGuiManager;
 import ret.tawny.controlbans.model.Punishment;
+import ret.tawny.controlbans.services.PlayerResolver.TargetSnapshot;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
@@ -51,36 +50,42 @@ public class HistoryCommand extends CommandBase {
         }
 
         String targetName = args[0];
-        resolveTarget(targetName).thenAccept(target -> {
-            if (target == null) {
-                scheduler.runTask(() -> viewer.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        resolveTarget(targetName).whenComplete((target, throwable) -> {
+            if (throwable != null || target == null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return;
             }
-            scheduler.runTask(() -> guiManager.openHistoryGui(viewer, target, 1));
+            runForSender(feedbackSender, liveSender -> {
+                if (liveSender instanceof Player liveViewer) {
+                    guiManager.openHistoryGui(liveViewer, target, 1);
+                }
+            });
         });
         return true;
     }
 
     private void runConsoleHistory(CommandSender sender, String targetName) {
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         plugin.getPunishmentService().getPlayerResolver().getPlayerUuid(targetName).thenCompose(uuid -> {
             if (uuid == null) {
-                scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return CompletableFuture.completedFuture(null);
             }
             return plugin.getPunishmentService().getPunishmentHistory(uuid, 20).thenAccept(history -> {
-                scheduler.runTask(() -> {
+                runForSender(feedbackSender, liveSender -> {
                     if (history.isEmpty()) {
-                        sender.sendMessage(locale.getMessage("history.console-empty", playerPlaceholder(targetName)));
+                        liveSender.sendMessage(locale.getMessage("history.console-empty", playerPlaceholder(targetName)));
                         return;
                     }
-                    sender.sendMessage(locale.getMessage("history.console-header",
+                    liveSender.sendMessage(locale.getMessage("history.console-header",
                             playerPlaceholder(targetName),
                             Placeholder.unparsed("count", String.valueOf(history.size()))));
                     for (Punishment p : history) {
                         String statusKey = p.isActive() && !p.isExpired() ? "check.status-active" : "check.status-inactive";
                         String status = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
                                 .serialize(locale.getMessage(statusKey));
-                        sender.sendMessage(locale.getMessage("history.console-entry",
+                        liveSender.sendMessage(locale.getMessage("history.console-entry",
                                 idPlaceholder(p.getPunishmentId()),
                                 Placeholder.unparsed("type", p.getType().name()),
                                 reasonPlaceholder(p.getReason()),
@@ -92,13 +97,13 @@ public class HistoryCommand extends CommandBase {
             });
         }).exceptionally(throwable -> {
             plugin.getLogger().log(Level.WARNING, "Failed to run /history for " + targetName, throwable);
-            scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.database-error")));
+            sendToSender(feedbackSender, locale.getMessage("errors.database-error"));
             return null;
         });
     }
 
-    private CompletableFuture<OfflinePlayer> resolveTarget(String name) {
-        return plugin.getPunishmentService().getPlayerResolver().getOfflineTarget(name);
+    private CompletableFuture<TargetSnapshot> resolveTarget(String name) {
+        return plugin.getPunishmentService().getPlayerResolver().getTargetSnapshot(name);
     }
 
     @Override

@@ -24,19 +24,19 @@ public class UnbanSkinCommand extends CommandBase {
         }
         String targetName = args[0];
 
-        punishmentService.getPlayerResolver().getPlayerUuid(targetName).whenComplete((uuid, throwable) ->
-                plugin.getSchedulerAdapter().runTask(() -> {
-                    if (throwable != null || uuid == null) {
-                        sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
-                        return;
-                    }
-                    if (!plugin.getSkinBanService().isSkinBanned(uuid)) {
-                        sender.sendMessage(locale.getMessage("skins.not-banned", playerPlaceholder(targetName)));
-                        return;
-                    }
-                    plugin.getSkinBanService().unbanSkin(uuid);
-                    sender.sendMessage(locale.getMessage("skins.unbanned", playerPlaceholder(targetName)));
-                }));
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        punishmentService.getPlayerResolver().getPlayerUuid(targetName).whenComplete((uuid, throwable) -> {
+            if (throwable != null || uuid == null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
+                return;
+            }
+            if (!plugin.getSkinBanService().isSkinBanned(uuid)) {
+                sendToSender(feedbackSender, locale.getMessage("skins.not-banned", playerPlaceholder(targetName)));
+                return;
+            }
+            plugin.getSkinBanService().unbanSkin(uuid);
+            sendToSender(feedbackSender, locale.getMessage("skins.unbanned", playerPlaceholder(targetName)));
+        });
         return true;
     }
 

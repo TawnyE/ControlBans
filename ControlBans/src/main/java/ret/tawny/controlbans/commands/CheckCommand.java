@@ -35,35 +35,36 @@ public class CheckCommand extends CommandBase {
         String target = args[0];
         boolean possibleId = target.matches("^[a-zA-Z0-9]{6,8}$");
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         plugin.getPunishmentService().getPlayerResolver().getPlayerUuid(target).thenCompose(uuid -> {
             if (uuid != null) {
-                return checkPunishments(sender, uuid, target);
+                return checkPunishments(feedbackSender, uuid, target);
             }
 
             if (possibleId) {
                 return punishmentService.getPunishmentById(target).thenCompose(punishmentOpt -> {
                     if (punishmentOpt.isPresent()) {
-                        scheduler.runTask(() -> displayPunishmentInfo(sender, punishmentOpt.get()));
+                        sendToSender(feedbackSender, displayPunishmentInfo(punishmentOpt.get()));
                     } else {
-                        scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.id-not-found")));
+                        sendToSender(feedbackSender, locale.getMessage("errors.id-not-found"));
                     }
                     return CompletableFuture.completedFuture(null);
                 });
             }
 
-            scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(target))));
+            sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(target)));
             return CompletableFuture.completedFuture(null);
         }).exceptionally(throwable -> {
             plugin.getLogger().log(Level.WARNING, "Failed to run /check for " + target, throwable);
-            scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.database-error")));
+            sendToSender(feedbackSender, locale.getMessage("errors.database-error"));
             return null;
         });
 
         return true;
     }
 
-    private CompletableFuture<Void> checkPunishments(CommandSender sender, UUID uuid, String target) {
-        sender.sendMessage(locale.getMessage("actions.checking-player", playerPlaceholder(target)));
+    private CompletableFuture<Void> checkPunishments(SenderSnapshot feedbackSender, UUID uuid, String target) {
+        sendToSender(feedbackSender, locale.getMessage("actions.checking-player", playerPlaceholder(target)));
 
         CompletableFuture<Optional<Punishment>> banFuture = punishmentService.getActiveBan(uuid);
         CompletableFuture<Optional<Punishment>> muteFuture = punishmentService.getActiveMute(uuid);
@@ -72,30 +73,30 @@ public class CheckCommand extends CommandBase {
             Optional<Punishment> banOpt = banFuture.join();
             Optional<Punishment> muteOpt = muteFuture.join();
 
-            scheduler.runTask(() -> {
+            runForSender(feedbackSender, liveSender -> {
                 if (banOpt.isPresent()) {
-                    sender.sendMessage(locale.getMessage("check.banned",
+                    liveSender.sendMessage(locale.getMessage("check.banned",
                             reasonPlaceholder(banOpt.get().getReason()),
                             idPlaceholder(banOpt.get().getPunishmentId())
                     ));
                 } else {
-                    sender.sendMessage(locale.getMessage("check.not-banned"));
+                    liveSender.sendMessage(locale.getMessage("check.not-banned"));
                 }
 
                 if (muteOpt.isPresent()) {
-                    sender.sendMessage(locale.getMessage("check.muted",
+                    liveSender.sendMessage(locale.getMessage("check.muted",
                             reasonPlaceholder(muteOpt.get().getReason()),
                             idPlaceholder(muteOpt.get().getPunishmentId())
                     ));
                 } else {
-                    sender.sendMessage(locale.getMessage("check.not-muted"));
+                    liveSender.sendMessage(locale.getMessage("check.not-muted"));
                 }
             });
             return CompletableFuture.completedFuture(null);
         });
     }
 
-    private void displayPunishmentInfo(CommandSender sender, Punishment p) {
+    private Component displayPunishmentInfo(Punishment p) {
         String statusKey = p.isActive() && !p.isExpired() ? "check.status-active" : "check.status-inactive";
         String duration = p.isPermanent() ? "Permanent" : TimeUtil.formatDuration((p.getExpiryTime() - p.getCreatedTime()) / 1000);
 
@@ -110,6 +111,6 @@ public class CheckCommand extends CommandBase {
                 locale.getMessage("check.info-status", Placeholder.parsed("status", locale.getRawMessage(statusKey)))
         ));
 
-        sender.sendMessage(message);
+        return message;
     }
 }

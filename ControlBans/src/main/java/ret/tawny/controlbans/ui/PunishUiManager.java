@@ -4,6 +4,7 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.commands.gui.PunishGuiManager;
+import ret.tawny.controlbans.services.PlayerResolver;
 
 import java.lang.reflect.Constructor;
 import java.util.Iterator;
@@ -93,11 +94,17 @@ public class PunishUiManager {
     }
 
     /** Entry point used by commands and GUIs: opens screen 1 (category select). */
-    public void open(Player staff, OfflinePlayer target) {
+    public void open(Player staff, PlayerResolver.TargetSnapshot target) {
         openCategorySelect(staff, target);
     }
 
-    public void openCategorySelect(Player staff, OfflinePlayer target) {
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
+    public void open(Player staff, OfflinePlayer target) {
+        open(staff, snapshot(target));
+    }
+
+    public void openCategorySelect(Player staff, PlayerResolver.TargetSnapshot target) {
         if (useDialogs()) {
             Optional<PunishUi> dialog = dialogUi();
             if (dialog.isPresent()) {
@@ -112,19 +119,59 @@ public class PunishUiManager {
         inventoryUi.openCategorySelect(staff, target);
     }
 
-    public void openPresetSelect(Player staff, OfflinePlayer target, ret.tawny.controlbans.services.EscalationService.Category category) {
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
+    public void openCategorySelect(Player staff, OfflinePlayer target) {
+        openCategorySelect(staff, snapshot(target));
+    }
+
+    /** Screen 2: the offences of a category. */
+    public void openOffenceSelect(Player staff, PlayerResolver.TargetSnapshot target, String categoryId) {
         if (useDialogs()) {
             Optional<PunishUi> dialog = dialogUi();
             if (dialog.isPresent()) {
                 try {
-                    dialog.get().openPresetSelect(staff, target, category);
+                    dialog.get().openOffenceSelect(staff, target, categoryId);
                     return;
                 } catch (Throwable t) {
                     logFallbackOnce(t);
                 }
             }
         }
-        inventoryUi.openPresetSelect(staff, target, category);
+        inventoryUi.openOffenceSelect(staff, target, categoryId);
+    }
+
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
+    public void openOffenceSelect(Player staff, OfflinePlayer target, String categoryId) {
+        openOffenceSelect(staff, snapshot(target), categoryId);
+    }
+
+    /** Screen 3: the escalation ladder of an offence. */
+    public void openTierSelect(Player staff, PlayerResolver.TargetSnapshot target, String offenceId) {
+        if (useDialogs()) {
+            Optional<PunishUi> dialog = dialogUi();
+            if (dialog.isPresent()) {
+                try {
+                    dialog.get().openTierSelect(staff, target, offenceId);
+                    return;
+                } catch (Throwable t) {
+                    logFallbackOnce(t);
+                }
+            }
+        }
+        inventoryUi.openTierSelect(staff, target, offenceId);
+    }
+
+    /** Temporary compatibility overload for the command-layer migration. */
+    @Deprecated
+    public void openTierSelect(Player staff, OfflinePlayer target, String offenceId) {
+        openTierSelect(staff, snapshot(target), offenceId);
+    }
+
+    private static PlayerResolver.TargetSnapshot snapshot(OfflinePlayer target) {
+        if (target == null) return null;
+        return new PlayerResolver.TargetSnapshot(target.getUniqueId(), target.getName());
     }
 
     private void logFallbackOnce(Throwable t) {

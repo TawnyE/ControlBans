@@ -45,6 +45,7 @@ public class BlameCommand extends CommandBase {
 
         final int finalPage = page;
 
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         punishmentService.getAllPunishments().thenAccept(allPunishments -> {
             List<Punishment> staffPunishments = allPunishments.stream()
                     .filter(p -> p.getStaffName() != null && p.getStaffName().equalsIgnoreCase(staffName))
@@ -84,7 +85,7 @@ public class BlameCommand extends CommandBase {
                     Placeholder.unparsed("page", String.valueOf(currentPage)),
                     Placeholder.unparsed("maxpage", String.valueOf(maxPage))));
 
-            scheduler.runTask(() -> lines.forEach(sender::sendMessage));
+            runForSender(feedbackSender, liveSender -> lines.forEach(liveSender::sendMessage));
         });
 
         return true;

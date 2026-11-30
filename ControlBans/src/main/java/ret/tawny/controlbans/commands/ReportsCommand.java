@@ -66,16 +66,15 @@ public class ReportsCommand extends CommandBase {
                 return true;
             }
             
+            SenderSnapshot feedbackSender = snapshotSender(sender);
             plugin.getReportService().updateReportStatus(id, newStatus).thenAccept(success -> {
-                scheduler.runTask(() -> {
-                    if (success) {
-                        sender.sendMessage(locale.getMessage("reports.resolve-success",
-                                idPlaceholder(id),
-                                typePlaceholder(newStatus)));
-                    } else {
-                        sender.sendMessage(locale.getMessage("reports.resolve-not-found", idPlaceholder(id)));
-                    }
-                });
+                if (success) {
+                    sendToSender(feedbackSender, locale.getMessage("reports.resolve-success",
+                            idPlaceholder(id),
+                            typePlaceholder(newStatus)));
+                } else {
+                    sendToSender(feedbackSender, locale.getMessage("reports.resolve-not-found", idPlaceholder(id)));
+                }
             });
             return true;
         }

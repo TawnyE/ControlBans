@@ -2,8 +2,6 @@ package ret.tawny.controlbans.util;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,20 +14,44 @@ import java.util.regex.Pattern;
 public final class UuidUtil {
 
     private static final Pattern VALID_USERNAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_]{3,16}$");
+    private static final java.util.logging.Logger LOGGER = java.util.logging.Logger.getLogger("ControlBans");
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(5))
             .build();
 
-    public static UUID lookupUuid(String playerName) {
-        if (playerName == null || !VALID_USERNAME_PATTERN.matcher(playerName).matches()) return null;
+    private UuidUtil() {}
 
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (player.getName().equalsIgnoreCase(playerName)) {
-                return player.getUniqueId();
+    public static UUID parseUuid(String input) {
+        if (input == null || input.isBlank()) return null;
+        if (input.length() == 36) {
+            try {
+                return UUID.fromString(input);
+            } catch (IllegalArgumentException ignored) {
+                return null;
             }
+        } else if (input.length() == 32) {
+            return parseUuidFromless(input);
         }
+        return null;
+    }
 
+    public static boolean isValidUsername(String playerName) {
+        return playerName != null && VALID_USERNAME_PATTERN.matcher(playerName).matches();
+    }
+
+    public static UUID lookupUuid(String playerName) {
+        if (!isValidUsername(playerName)) return null;
         return fetchFromMojang(playerName);
+    }
+
+    /**
+     * Computes the UUID used by Minecraft's offline-mode player algorithm.
+     * The supplied name is intentionally case-sensitive: the UUID is derived
+     * from the exact spelling used when the player joined.
+     */
+    public static UUID offlineUuid(String playerName) {
+        return UUID.nameUUIDFromBytes(
+                ("OfflinePlayer:" + playerName).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static UUID fetchFromMojang(String playerName) {
@@ -49,15 +71,15 @@ public final class UuidUtil {
                     return parseUuidFromless(json.get("id").getAsString());
                 }
             } else if (response.statusCode() == 429) {
-                Bukkit.getLogger().warning("[ControlBans] Mojang API Rate Limit reached while looking up: " + playerName);
+                LOGGER.warning("[ControlBans] Mojang API Rate Limit reached while looking up: " + playerName);
             }
         } catch (Exception e) {
-            Bukkit.getLogger().log(Level.WARNING, "[ControlBans] Failed Mojang UUID lookup for: " + playerName, e);
+            LOGGER.log(Level.WARNING, "[ControlBans] Failed Mojang UUID lookup for: " + playerName, e);
         }
         return null;
     }
 
-    private static UUID parseUuidFromless(String id) {
+    public static UUID parseUuidFromless(String id) {
         if (id == null || id.length() != 32) return null;
         try {
             return UUID.fromString(

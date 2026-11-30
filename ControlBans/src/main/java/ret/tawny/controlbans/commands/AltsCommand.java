@@ -1,12 +1,11 @@
 package ret.tawny.controlbans.commands;
 
-import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.commands.gui.AltsGuiManager;
+import ret.tawny.controlbans.services.PlayerResolver.TargetSnapshot;
 
 import java.util.List;
 import java.util.UUID;
@@ -46,25 +45,31 @@ public class AltsCommand extends CommandBase {
         }
 
         String targetName = args[0];
-        resolveTarget(targetName).thenAccept(target -> {
-            if (target == null) {
-                scheduler.runTask(() -> viewer.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        resolveTarget(targetName).whenComplete((target, throwable) -> {
+            if (throwable != null || target == null) {
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return;
             }
-            scheduler.runTask(() -> guiManager.openAltsGui(viewer, target, 1));
+            runForSender(feedbackSender, liveSender -> {
+                if (liveSender instanceof Player liveViewer) {
+                    guiManager.openAltsGui(liveViewer, target, targetName, 1);
+                }
+            });
         });
         return true;
     }
 
     private void runConsoleAlts(CommandSender sender, String targetName) {
+        SenderSnapshot feedbackSender = snapshotSender(sender);
         plugin.getPunishmentService().getPlayerResolver().getPlayerUuid(targetName).thenCompose(uuid -> {
             if (uuid == null) {
-                scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.player-not-found", playerPlaceholder(targetName))));
+                sendToSender(feedbackSender, locale.getMessage("errors.player-not-found", playerPlaceholder(targetName)));
                 return CompletableFuture.completedFuture(null);
             }
             return plugin.getAltService().findAltAccounts(uuid).thenAccept(alts -> {
                 if (alts.isEmpty()) {
-                    scheduler.runTask(() -> sender.sendMessage(locale.getMessage("alts.no-alts", playerPlaceholder(targetName))));
+                    sendToSender(feedbackSender, locale.getMessage("alts.no-alts", playerPlaceholder(targetName)));
                     return;
                 }
                 List<CompletableFuture<String>> labelFutures = alts.stream().map(altUuid ->
@@ -74,21 +79,21 @@ public class AltsCommand extends CommandBase {
                         )).toList();
                 CompletableFuture.allOf(labelFutures.toArray(new CompletableFuture[0])).thenAccept(v -> {
                     String joined = String.join(", ", labelFutures.stream().map(CompletableFuture::join).toList());
-                    scheduler.runTask(() -> sender.sendMessage(locale.getMessage("alts.console-list",
+                    sendToSender(feedbackSender, locale.getMessage("alts.console-list",
                             playerPlaceholder(targetName),
                             Placeholder.unparsed("count", String.valueOf(alts.size())),
-                            Placeholder.unparsed("alts", joined))));
+                            Placeholder.unparsed("alts", joined)));
                 });
             });
         }).exceptionally(throwable -> {
             plugin.getLogger().log(java.util.logging.Level.WARNING, "Failed to run /alts for " + targetName, throwable);
-            scheduler.runTask(() -> sender.sendMessage(locale.getMessage("errors.database-error")));
+            sendToSender(feedbackSender, locale.getMessage("errors.database-error"));
             return null;
         });
     }
 
-    private CompletableFuture<OfflinePlayer> resolveTarget(String name) {
-        return plugin.getPunishmentService().getPlayerResolver().getOfflineTarget(name);
+    private CompletableFuture<TargetSnapshot> resolveTarget(String name) {
+        return plugin.getPunishmentService().getPlayerResolver().getTargetSnapshot(name);
     }
 
     @Override

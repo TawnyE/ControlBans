@@ -3,13 +3,12 @@ package ret.tawny.controlbans.commands;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.model.Punishment;
-import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 public class MutelistCommand extends CommandBase {
 
@@ -40,14 +39,15 @@ public class MutelistCommand extends CommandBase {
 
         final int finalPage = page;
 
-        punishmentService.getAllPunishments().thenAccept(allPunishments -> {
-            List<Punishment> activeMutes = allPunishments.stream()
-                    .filter(p -> p.getType().isMute() && p.isActive() && !p.isExpired())
+        SenderSnapshot feedbackSender = snapshotSender(sender);
+        plugin.getStorage().getActiveMutes().thenAccept(mutes -> {
+            List<Punishment> activeMutes = mutes.stream()
+                    .filter(p -> p.getType().isAnyMute() && p.isActive() && !p.isExpired())
                     .sorted((a, b) -> Long.compare(b.getCreatedTime(), a.getCreatedTime()))
                     .toList();
 
             int maxPage = Math.max(1, (int) Math.ceil((double) activeMutes.size() / ENTRIES_PER_PAGE));
-            int currentPage = finalPage > maxPage ? maxPage : finalPage;
+            int currentPage = Math.min(finalPage, maxPage);
 
             int startIndex = (currentPage - 1) * ENTRIES_PER_PAGE;
             int endIndex = Math.min(startIndex + ENTRIES_PER_PAGE, activeMutes.size());
@@ -64,10 +64,13 @@ public class MutelistCommand extends CommandBase {
                     Punishment p = activeMutes.get(i);
                     String reason = p.getReason() != null ? p.getReason() : "Unspecified";
                     String staff = p.getStaffName() != null ? p.getStaffName() : "Console";
-                    lines.add(locale.getMessage("mutelist.entry",
-                            Placeholder.unparsed("player", p.getTargetName() != null ? p.getTargetName() : "Unknown"),
+                    String target = p.getTargetName() != null ? p.getTargetName()
+                            : (p.getTargetIp() != null ? ret.tawny.controlbans.util.IpUtil.maskIp(p.getTargetIp()) : "Unknown");
+                    lines.add(locale.getMessage("mutelist.entry-typed",
+                            Placeholder.unparsed("player", target),
                             Placeholder.unparsed("reason", reason),
-                            Placeholder.unparsed("staff", staff)));
+                            Placeholder.unparsed("staff", staff),
+                            Placeholder.unparsed("type", p.getType().name())));
                 }
             }
 
@@ -76,7 +79,10 @@ public class MutelistCommand extends CommandBase {
                     Placeholder.unparsed("page", String.valueOf(currentPage)),
                     Placeholder.unparsed("maxpage", String.valueOf(maxPage))));
 
-            scheduler.runTask(() -> lines.forEach(sender::sendMessage));
+            runForSender(feedbackSender, liveSender -> lines.forEach(liveSender::sendMessage));
+        }).exceptionally(throwable -> {
+            handlePunishmentError(throwable, feedbackSender, null);
+            return null;
         });
 
         return true;

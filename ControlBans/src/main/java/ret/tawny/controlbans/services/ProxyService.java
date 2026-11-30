@@ -1,6 +1,8 @@
 package ret.tawny.controlbans.services;
 
 import com.google.gson.JsonObject;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.util.SchedulerAdapter;
@@ -9,9 +11,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
 public class ProxyService {
@@ -21,7 +26,8 @@ public class ProxyService {
     private static final String CHANNEL = "controlbans:main";
     private static final int MAX_QUEUE_SIZE = 1024;
 
-    private final Queue<byte[]> queuedMessages = new ConcurrentLinkedQueue<>();
+    private final Queue<QueuedMessage> queuedMessages = new ConcurrentLinkedQueue<>();
+
     public ProxyService(ControlBansPlugin plugin, SchedulerAdapter scheduler) {
         this.plugin = plugin;
         this.scheduler = scheduler;
@@ -38,6 +44,17 @@ public class ProxyService {
     public void sendBroadcastMessage(String message) {
         JsonObject json = new JsonObject();
         json.addProperty("action", "BROADCAST");
+        json.addProperty("message", message);
+        sendPluginMessage(json.toString());
+    }
+
+    public void sendPlayerMessage(UUID playerUuid, List<Component> lines) {
+        if (playerUuid == null || lines == null || lines.isEmpty()) return;
+        String message = LegacyComponentSerializer.legacySection()
+                .serialize(Component.join(net.kyori.adventure.text.JoinConfiguration.newlines(), lines));
+        JsonObject json = new JsonObject();
+        json.addProperty("action", "PLAYER_MESSAGE");
+        json.addProperty("playerUuid", playerUuid.toString());
         json.addProperty("message", message);
         sendPluginMessage(json.toString());
     }
@@ -59,25 +76,36 @@ public class ProxyService {
         sendPluginMessage(json.toString());
     }
 
+    public void sendInvalidateIpCacheMessage(String ip) {
+        if (ip == null || ip.isBlank()) return;
+
+        JsonObject json = new JsonObject();
+        json.addProperty("action", "INVALIDATE_IP_CACHE");
+        json.addProperty("ip", ip);
+        sendPluginMessage(json.toString());
+    }
+
     private void sendPluginMessage(String message) {
         scheduler.runTask(() -> dispatch(message));
     }
 
     private void dispatch(String message) {
         byte[] payload = encodePayload(message);
-
-        if (tryDispatch(payload, null)) {
-            flushQueuedMessagesInternal(null);
-            return;
-        }
-
         if (queuedMessages.size() >= MAX_QUEUE_SIZE) {
-            queuedMessages.poll();
-            plugin.getLogger().log(Level.FINE, "Dropped oldest proxy plugin message because the queue is full.");
+            // Never evict the actively dispatching head: it may already be on
+            // the wire. Drop the oldest idle message instead and preserve a
+            // single delivery chain and queue ordering.
+            for (QueuedMessage candidate : queuedMessages) {
+                if (!candidate.dispatching.get() && queuedMessages.remove(candidate)) {
+                    plugin.getLogger().log(Level.FINE,
+                            "Dropped oldest idle proxy plugin message because the queue is full.");
+                    break;
+                }
+            }
         }
 
-        queuedMessages.add(payload);
-        plugin.getLogger().log(Level.FINE, "Queued proxy plugin message; no messenger available.");
+        queuedMessages.add(new QueuedMessage(payload));
+        flushQueuedMessagesInternal(null);
     }
 
     private byte[] encodePayload(String message) {
@@ -88,52 +116,6 @@ public class ProxyService {
         } catch (IOException exception) {
             plugin.getLogger().log(Level.WARNING, "Failed to encode proxy plugin message", exception);
             return message.getBytes(StandardCharsets.UTF_8);
-        }
-    }
-
-    private boolean tryDispatch(byte[] payload, Player preferredMessenger) {
-        // NOTE: CraftServer#sendPluginMessage silently does nothing when the server
-        // has no online players, and CraftPlayer#sendPluginMessage silently drops
-        // the message when the player has not registered the channel. Neither throws,
-        // so "direct dispatch" could never report failure — messages vanished.
-        // Every send therefore goes through a verified player carrier, or queues.
-        if (preferredMessenger != null && sendThroughPlayer(preferredMessenger, payload)) {
-            return true;
-        }
-        return sendThroughAnyPlayer(payload, preferredMessenger);
-    }
-
-    private boolean sendThroughAnyPlayer(byte[] payload, Player preferredMessenger) {
-        for (Player player : plugin.getServer().getOnlinePlayers()) {
-            if (player == preferredMessenger) {
-                continue;
-            }
-
-            if (sendThroughPlayer(player, payload)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean sendThroughPlayer(Player player, byte[] payload) {
-        if (player == null || !player.isOnline()) {
-            return false;
-        }
-
-        // A player that has not registered the channel would silently swallow
-        // the message (CraftPlayer drops it before it reaches the wire), so
-        // treat them as an unusable carrier instead of reporting success.
-        if (!player.getListeningPluginChannels().contains(CHANNEL)) {
-            return false;
-        }
-
-        try {
-            player.sendPluginMessage(plugin, CHANNEL, payload);
-            return true;
-        } catch (Exception exception) {
-            plugin.getLogger().log(Level.FINE, "Failed to relay proxy plugin message through player " + player.getName(), exception);
-            return false;
         }
     }
 
@@ -151,7 +133,7 @@ public class ProxyService {
     }
 
     public void flushQueuedMessages() {
-        scheduler.runTask(this::flushQueuedMessagesInternal);
+        scheduler.runTask(() -> flushQueuedMessagesInternal(null));
     }
 
     public void flushQueuedMessages(Player player) {
@@ -159,8 +141,9 @@ public class ProxyService {
             flushQueuedMessages();
             return;
         }
-
-        scheduler.runTaskForPlayer(player, () -> flushQueuedMessagesInternal(player));
+        // The carrier preference is evaluated in the global region; all actual
+        // player/channel access is then dispatched to that player's region.
+        scheduler.runTask(() -> flushQueuedMessagesInternal(player));
     }
 
     public void clearQueue() {
@@ -171,26 +154,70 @@ public class ProxyService {
         }
     }
 
-    private void flushQueuedMessagesInternal() {
-        flushQueuedMessagesInternal(null);
+    private void flushQueuedMessagesInternal(Player preferred) {
+        QueuedMessage message = queuedMessages.peek();
+        if (message == null || !message.dispatching.compareAndSet(false, true)) return;
+
+        UUID preferredId = preferred != null ? preferred.getUniqueId() : null;
+        List<UUID> candidates = new ArrayList<>();
+        if (preferredId != null) candidates.add(preferredId);
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            if (!player.getUniqueId().equals(preferredId)) candidates.add(player.getUniqueId());
+        }
+
+        dispatchThroughCandidates(message, candidates, 0);
     }
 
-    private void flushQueuedMessagesInternal(Player preferredMessenger) {
-        byte[] payload;
-        while ((payload = queuedMessages.peek()) != null) {
-            Player messenger = preferredMessenger;
-            if (messenger != null && !messenger.isOnline()) {
-                messenger = null;
-            }
-
-            if (tryDispatch(payload, messenger)) {
-                queuedMessages.poll();
-                continue;
-            }
-
-            plugin.getLogger().log(Level.FINE, "Deferred proxy message delivery; no players available.");
+    /**
+     * Tries candidates one at a time in their own Folia region. A candidate
+     * that leaves or retires before execution is skipped without dropping the
+     * message or leaving the queue stuck in a dispatching state.
+     */
+    private void dispatchThroughCandidates(QueuedMessage message, List<UUID> candidates, int index) {
+        if (index >= candidates.size()) {
+            plugin.getLogger().log(Level.FINE, "Deferred proxy plugin message delivery; no players available.");
+            scheduler.runTaskLater(() -> {
+                message.dispatching.set(false);
+                flushQueuedMessagesInternal(null);
+            }, 100L);
             return;
         }
+
+        UUID candidateId = candidates.get(index);
+        AtomicBoolean delivered = new AtomicBoolean(false);
+        scheduler.runTaskForPlayer(candidateId, (Player candidate) -> {
+            if (!candidate.isOnline() || !candidate.getListeningPluginChannels().contains(CHANNEL)) {
+                return;
+            }
+
+            try {
+                candidate.sendPluginMessage(plugin, CHANNEL, message.payload());
+                queuedMessages.remove(message);
+                delivered.set(true);
+            } catch (Exception exception) {
+                plugin.getLogger().log(Level.FINE,
+                        "Failed to relay proxy plugin message through player " + candidate.getName(), exception);
+            }
+        }).whenComplete((ignored, error) -> {
+            if (!delivered.get()) {
+                dispatchThroughCandidates(message, candidates, index + 1);
+                return;
+            }
+            message.dispatching.set(false);
+            scheduler.runTask(() -> flushQueuedMessagesInternal(null));
+        });
     }
 
+    private static final class QueuedMessage {
+        private final byte[] payload;
+        private final AtomicBoolean dispatching = new AtomicBoolean(false);
+
+        private QueuedMessage(byte[] payload) {
+            this.payload = payload;
+        }
+
+        private byte[] payload() {
+            return payload;
+        }
+    }
 }

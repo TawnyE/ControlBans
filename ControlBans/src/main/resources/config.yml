@@ -8,8 +8,32 @@
 #
 #  ControlBans Configuration
 #  Advanced punishment and moderation system for Minecraft networks.
-#  Version: 6.3-hf1
+#  Version: 6.6
 # ==============================================================================
+
+# ------------------------------------------------------------------------------
+# AUTOMATIC FILE UPDATES (config.yml / locales/en.yml)
+# ------------------------------------------------------------------------------
+# config-version is written by the plugin: it records which bundled config was
+# last applied to THIS file. Do not edit the number by hand.
+#
+# On every boot the plugin compares your file with the bundled one:
+#   * values you did not change and that changed upstream are updated,
+#   * values you changed yourself are kept and listed in the server log,
+#   * keys that are new upstream are added.
+config-version: 5
+
+# Set to false to opt out: the plugin then never changes the values in your
+# config.yml again. New keys are still added.
+auto-update-config: true
+
+# Set to true once to re-apply every bundled config value on the next restart.
+# This OVERWRITES your own edits. The flag resets to false by itself.
+config-resync: false
+
+# The same two switches for plugins/ControlBans/locales/en.yml.
+auto-update-locale: true
+locale-resync: false
 
 # ------------------------------------------------------------------------------
 # GENERAL SETTINGS
@@ -21,6 +45,11 @@
 # falls back to English. Community translations are welcome via the GitHub
 # repo — drop a <code>.yml into /locales/ to use one.
 language: "en"
+
+# Check Modrinth for a newer ControlBans release shortly after startup.
+# Set to false to disable the Modrinth update request (other integrations and
+# bStats retain their own settings and may still make network requests).
+update-checker: true
 
 # ------------------------------------------------------------------------------
 # STORAGE SETTINGS
@@ -45,6 +74,13 @@ database:
   username: root
   password: password
 
+  # MySQL/MariaDB transport security. Encryption is enabled by default.
+  # Set verify-server-certificate to true when your CA and hostname are configured.
+  # Set enabled to false only for a trusted local network that cannot use TLS.
+  ssl:
+    enabled: true
+    verify-server-certificate: false
+
   # Advanced Connection Pool Settings (HikariCP)
   # Note: SQLite ignores most of these (uses a single connection).
   pool:
@@ -56,6 +92,7 @@ database:
 
   janitor:
     ban-retention-days: 30
+    mute-retention-days: 90
     kick-retention-days: 90
     warning-retention-days: 90
     report-retention-days: 60
@@ -117,9 +154,7 @@ alts-punish:
     mutes: false
 
   safety:
-    min-confidence: 0.8
     max-alts: 5
-    cooldown: 300
     # INTEGRITY FIX: Max accounts on one IP before it's ignored as a Public IP.
     # Prevents "148 alts" bugs on VPNs or public networks.
     ip-account-limit: 15
@@ -286,6 +321,11 @@ stealth-mode:
 freeze:
   # Shown in the freeze message (<discord> placeholder). Change to your invite.
   discord: "discord.gg/yourserver"
+  # When true, frozen players are also prevented from chatting.
+  block-chat: true
+  # Commands a frozen player may still run (without the leading slash).
+  # Empty = every command is blocked.
+  allowed-commands: []
 
 # ------------------------------------------------------------------------------
 # CACHE & PERFORMANCE (Caffeine Powered)
@@ -294,15 +334,11 @@ cache:
   enabled: true
   ttl:
     player-lookup: 300
-    punishment-check: 60
-    alt-lookup: 600
+    punishment-check: 90
     offline-suggestions: 30
   max-size: 10000
 
 performance:
-  async-database: true
-  validate-connections: true
-  query-timeout: 30
   debug-logging: false
 
 # ------------------------------------------------------------------------------
@@ -398,11 +434,11 @@ notes:
   max-notes-per-player: 50
 
 # ------------------------------------------------------------------------------
-# PUNISH UI / ESCALATION PRESETS
+# PUNISH UI / OFFENCE TAXONOMY
 # ------------------------------------------------------------------------------
 punish:
   # Which UI /punish uses:
-  #   auto   = dialogs on Paper 1.21.6+ (with automatic inventory fallback),
+  #   auto   = dialogs on Paper 1.21.7+ (with automatic inventory fallback),
   #   dialog = force dialogs (inventory fallback still applies on failure),
   #   gui    = always the inventory GUI
   interface: auto
@@ -411,3 +447,162 @@ punish:
   # still opens the category/preset UI but no presets are available and
   # /punish <player> <preset> is rejected.
   escalation-enabled: true
+
+  # Use the offence taxonomy from offences.yml (categories → offences → tiers).
+  # Turn this off to fall back to the classic escalation.yml preset list.
+  offences-enabled: true
+
+  # The deprecated escalation.yml presets are converted into single-tier
+  # offences and shown in their own "Legacy presets" category.
+  #
+  # This is OFF by default: the preset list duplicated offences.yml and made
+  # the first screen of the menu look cluttered. The presets that are already
+  # in your escalation.yml are not deleted — they stay usable through
+  # "/punish <player> <presetId>" — they are just no longer shown as a
+  # category in the menu.
+  #
+  # Set this to true to get the old "Legacy presets" tab back.
+  legacy-presets-enabled: false
+
+  # A sprite whose texture does not exist in the client is dropped instead of
+  # being sent to the client (which would draw the "missing texture" box).
+  # The plugin checks every sprite path against a list of all vanilla
+  # textures and reports wrong ones in the console.
+  #
+  # Turn this off if you use a resource pack with its own textures.
+  sprite-strict: true
+
+  # Require the permission of every punishment a tier applies.
+  #
+  # A tier that contains a ban needs "controlbans.ban", a mute needs
+  # "controlbans.mute", a kick needs "controlbans.kick" — the very same nodes
+  # the commands /ban, /mute and /kick use. A staff member who may not run
+  # /ban therefore also cannot ban through /punish.
+  #
+  # A tier is locked only when ALL of its actions are blocked. When a tier
+  # mixes an allowed and a blocked action, the blocked action is skipped and
+  # the menu says so.
+  #
+  # Set this to false to let every staff member with "controlbans.punish"
+  # apply every tier (the behaviour of older versions).
+  require-action-permission: true
+
+  escalation:
+    # How long a previous offence keeps counting towards the escalation ladder.
+    # An offence can override this with its own "decay-days" value.
+    # 0 = a strike never expires.
+    decay-days: 90
+
+    # When true, EVERY offence of the same category counts towards the ladder
+    # instead of only the exact offence. Handy for servers that treat all chat
+    # offences as one escalation track.
+    cross-offence: false
+
+    # How the stored reason is built. Available placeholders:
+    #   {offence}    the offence name (without formatting)
+    #   {category}   the category the offence lives in
+    #   {tier}       the tier number (0, 1, 2 …)
+    #   {tier_label} the tier label from offences.yml ("Repeat offence")
+    #   {count}      how many times the player committed it before
+    #   {reason}     the offence's own reason text
+    #   {notes}      the notes the staff member typed in
+    reason-template: "{offence} ({tier}): {reason}"
+
+  # Staff rank limits.
+  #
+  # The duration a staff member may issue is capped by permission nodes:
+  #
+  #   controlbans.rank.duration.<family>.<bucket>
+  #     e.g. controlbans.rank.duration.ban.7d
+  #          controlbans.rank.duration.mute.12h
+  #          controlbans.rank.duration.voicemute.1d
+  #
+  # <family>  ban, mute, voicemute, warn or kick.
+  #           BAN / TEMPBAN / IPBAN share "ban",
+  #           MUTE / TEMPMUTE / IPMUTE share "mute".
+  #           WARN and KICK are instantaneous and never limited.
+  # <bucket>  the longest duration allowed: 30m, 12h, 7d, 30d, ...
+  #           the literal "permanent" additionally allows permanent punishments.
+  #
+  # When several nodes apply, the LARGEST bucket wins, so a senior rank is
+  # never limited by a junior one. "permanent" always wins.
+  # controlbans.rank.unlimited (and controlbans.admin) bypass every limit.
+  rank:
+    enabled: true
+
+    # Fallback cap in days for staff members without any rank node.
+    # 0 = no cap (the default, so nothing changes until you configure it).
+    default-cap-days: 0
+
+    # Show the staff member's rank (from LuckPerms) in the punish menu.
+    display-rank: true
+
+# ------------------------------------------------------------------------------
+# GLOBAL CHAT STATE (/chat lock, /chat slow)
+# ------------------------------------------------------------------------------
+chat-state:
+  # When true, nobody can chat until a staff member runs /chat unlock.
+  locked: false
+  # Seconds a player has to wait between two chat messages. 0 = no slowmode.
+  slowmode-delay: 0
+
+# ------------------------------------------------------------------------------
+# DIALOG THEME (Paper 1.21.6+ dialogs and the inventory /punish fallback)
+# ------------------------------------------------------------------------------
+dialog:
+  # Single-hue colour preset. The whole UI is themed around ONE accent colour
+  # so it never looks like a multi-colour mess.
+  #   arctic  = blue      ember = orange    toxic  = green
+  #   royal   = purple    crimson = red     mono   = grey
+  preset: arctic
+
+  # The accent colour itself. "auto" uses the preset's accent.
+  # Any hex colour works, e.g. "#FF7A3D".
+  accent: "#7FD8FF"
+
+  # Every other shade is derived from the accent (same hue, adjusted
+  # lightness/saturation). Set any of these to a hex colour to pin it.
+  #   text    = main reading colour      muted   = secondary/dim text
+  #   warning = highlights                danger  = destructive actions
+  #   success = confirmations
+  colors:
+    text: "auto"
+    muted: "auto"
+    warning: "auto"
+    danger: "auto"
+    success: "auto"
+
+  # Item symbols used in the dialogs (rendered as real in-game items) and in
+  # the inventory GUI slots. Any valid Minecraft material name.
+  icons:
+    chat: WRITABLE_BOOK
+    voice: JUKEBOX
+    both: NOTE_BLOCK
+    warning: REDSTONE_TORCH
+    ban: BARRIER
+    tempban: BARRIER
+    mute: WRITABLE_BOOK
+    tempmute: WRITABLE_BOOK
+    kick: LEATHER_BOOTS
+    warn: YELLOW_DYE
+    voicemute: JUKEBOX
+    tempvoicemute: JUKEBOX
+    ipban: BEACON
+    tempipban: BEACON
+    ipmute: JUKEBOX
+    tempipmute: JUKEBOX
+    freeze: PACKED_ICE
+    history: BOOK
+    appeal: ENDER_CHEST
+    report: SPYGLASS
+    close: BARRIER
+    back: ARROW
+    prev: ARROW
+    next: ARROW
+
+  # Text glyphs for places where an item cannot be drawn (dialog button labels).
+  symbols:
+    chat: "✎"
+    voice: "♪"
+    both: "✎♪"
+    warning: "⚠"

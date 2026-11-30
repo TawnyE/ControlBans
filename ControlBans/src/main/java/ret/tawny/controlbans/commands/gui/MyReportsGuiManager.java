@@ -32,44 +32,62 @@ public class MyReportsGuiManager {
     }
 
     public static class MyReportsHolder extends ControlBansHolder {
-        private final Player owner;
+        private final UUID ownerUuid;
         private final int page;
-        public MyReportsHolder(Player owner, int page) { this.owner = owner; this.page = page; }
-        public Player getOwner() { return owner; }
+
+        public MyReportsHolder(UUID ownerUuid, int page) {
+            this.ownerUuid = ownerUuid;
+            this.page = page;
+        }
+
+        public UUID getOwnerUuid() { return ownerUuid; }
         public int getPage() { return page; }
         @Override
-        public UUID getViewerUuid() { return owner.getUniqueId(); }
+        public UUID getViewerUuid() { return ownerUuid; }
         @Override
         public MenuType getMenuType() { return MenuType.REPORTS; }
     }
 
     public void openMyReportsGui(Player viewer, int page) {
+        if (viewer == null) return;
+
+        UUID viewerId = viewer.getUniqueId();
         int startPage = Math.max(1, page);
-        plugin.getReportService().getReportsByReporter(viewer.getUniqueId()).thenAccept(reports -> {
-            final int maxPage = Math.max(1, (int) Math.ceil((double) reports.size() / ITEMS_PER_PAGE));
-            final int currentPage = startPage > maxPage ? maxPage : startPage;
+        plugin.getReportService().getReportsByReporter(viewerId).whenComplete((reports, throwable) -> {
+            if (throwable != null) {
+                plugin.getLogger().warning("Failed to fetch reports for GUI: " + throwable.getMessage());
+                plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                        liveViewer.sendMessage(locale.getMessage("errors.database-error")));
+                return;
+            }
 
-            plugin.getSchedulerAdapter().runTaskForPlayer(viewer, () -> {
-                Component title = locale.getMessage("gui.my-reports.title",
-                        Placeholder.unparsed("page", String.valueOf(currentPage)),
-                        Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
-
-                Inventory inv = Bukkit.createInventory(new MyReportsHolder(viewer, currentPage), 54, title);
-
-                int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-                int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, reports.size());
-
-                for (int i = startIndex; i < endIndex; i++) {
-                    inv.setItem(i - startIndex, createReportItem(reports.get(i)));
-                }
-
-                inv.setItem(45, (currentPage > 1) ? createNavItem("gui.nav-previous") : createFillerGlass());
-                inv.setItem(49, createSummaryItem(reports));
-                inv.setItem(53, (currentPage < maxPage) ? createNavItem("gui.nav-next") : createFillerGlass());
-
-                viewer.openInventory(inv);
-            });
+            plugin.getSchedulerAdapter().runTaskForPlayer(viewerId, (Player liveViewer) ->
+                    showReports(liveViewer, startPage, reports));
         });
+    }
+
+    private void showReports(Player viewer, int startPage, List<ReportService.Report> reports) {
+        final int maxPage = Math.max(1, (int) Math.ceil((double) reports.size() / ITEMS_PER_PAGE));
+        final int currentPage = startPage > maxPage ? maxPage : startPage;
+
+        Component title = locale.getMessage("gui.my-reports.title",
+                Placeholder.unparsed("page", String.valueOf(currentPage)),
+                Placeholder.unparsed("maxpage", String.valueOf(maxPage)));
+
+        Inventory inv = Bukkit.createInventory(new MyReportsHolder(viewer.getUniqueId(), currentPage), 54, title);
+
+        int startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, reports.size());
+
+        for (int i = startIndex; i < endIndex; i++) {
+            inv.setItem(i - startIndex, createReportItem(reports.get(i)));
+        }
+
+        inv.setItem(45, (currentPage > 1) ? createNavItem("gui.nav-previous") : createFillerGlass());
+        inv.setItem(49, createSummaryItem(reports));
+        inv.setItem(53, (currentPage < maxPage) ? createNavItem("gui.nav-next") : createFillerGlass());
+
+        viewer.openInventory(inv);
     }
 
     private ItemStack createReportItem(ReportService.Report r) {
@@ -112,20 +130,20 @@ public class MyReportsGuiManager {
     private ItemStack createSummaryItem(List<ReportService.Report> history) {
         ItemStack item = new ItemStack(Material.BOOK);
         ItemMeta meta = item.getItemMeta();
-        
+
         meta.displayName(locale.getMessage("gui.my-reports.summary-title"));
-        
+
         long resolved = history.stream().filter(r -> r.status().equalsIgnoreCase("RESOLVED")).count();
         long pending = history.stream().filter(r -> r.status().equalsIgnoreCase("PENDING")).count();
-        
+
         List<Component> lore = new ArrayList<>();
         lore.add(locale.getMessage("gui.my-reports.summary-total", Placeholder.unparsed("count", String.valueOf(history.size()))));
         lore.add(locale.getMessage("gui.my-reports.summary-resolved", Placeholder.unparsed("count", String.valueOf(resolved))));
         lore.add(locale.getMessage("gui.my-reports.summary-pending", Placeholder.unparsed("count", String.valueOf(pending))));
-        
+
         meta.lore(lore);
         item.setItemMeta(meta);
-        
+
         return item;
     }
 

@@ -49,6 +49,7 @@ public class WarnCommand extends CommandBase {
 
         UUID staffUuid = getSenderUuid(sender);
         String staffName = sender.getName();
+        SenderSnapshot feedbackSender = snapshotSender(sender);
 
         if (targets.size() == 1) {
             String targetName = targets.get(0);
@@ -56,9 +57,9 @@ public class WarnCommand extends CommandBase {
             punishmentService.warnPlayer(targetName, reason, staffUuid, staffName, silent)
                     .whenComplete((unused, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, targetName);
+                            handlePunishmentError(throwable, feedbackSender, targetName);
                         } else {
-                            sender.sendMessage(locale.getMessage("success.warn", playerPlaceholder(targetName)));
+                            sendToSender(feedbackSender, locale.getMessage("success.warn", playerPlaceholder(targetName)));
                         }
                     });
             return true;
@@ -68,9 +69,9 @@ public class WarnCommand extends CommandBase {
             punishmentService.warnPlayer(target, reason, staffUuid, staffName, silent)
                     .whenComplete((unused, throwable) -> {
                         if (throwable != null) {
-                            handlePunishmentError(throwable, sender, target);
+                            handlePunishmentError(throwable, feedbackSender, target);
                         } else {
-                            sender.sendMessage(locale.getMessage("success.warn", playerPlaceholder(target)));
+                            sendToSender(feedbackSender, locale.getMessage("success.warn", playerPlaceholder(target)));
                         }
                     });
         }
