@@ -10,6 +10,7 @@ import org.bukkit.command.*;
 import org.bukkit.entity.Player;
 import ret.tawny.controlbans.ControlBansPlugin;
 import ret.tawny.controlbans.locale.LocaleManager;
+import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.services.PunishmentService;
 import ret.tawny.controlbans.util.SchedulerAdapter;
 import ret.tawny.controlbans.util.TimeUtil;
@@ -54,6 +55,22 @@ public abstract class CommandBase implements CommandExecutor, TabCompleter {
 
     protected UUID getSenderUuid(CommandSender sender) {
         return (sender instanceof Player) ? ((Player) sender).getUniqueId() : null;
+    }
+
+    /**
+     * Whether the staff member's rank allows a punishment of this length.
+     * Console, ops and unlimited staff are never limited. A duration the
+     * rank does not allow must be refused outright — silently shortening
+     * it would leave the staff member thinking they issued the longer
+     * punishment, and the /punish GUI refuses locked tiers the same way.
+     */
+    protected boolean withinRankLimit(CommandSender sender, PunishmentType type, long duration) {
+        return plugin.getRankService().limitFor(sender, type).permits(duration);
+    }
+
+    /** Whether the staff member's rank allows a permanent punishment of this type. */
+    protected boolean rankAllowsPermanent(CommandSender sender, PunishmentType type) {
+        return plugin.getRankService().limitFor(sender, type).permits(0);
     }
 
     @Override

@@ -2,6 +2,7 @@ package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.model.PunishmentType;
 
 import java.util.List;
 import java.util.StringJoiner;
@@ -47,6 +48,11 @@ public class BanCommand extends CommandBase {
 
         if (targets.isEmpty()) {
             sender.sendMessage(locale.getMessage("errors.invalid-arguments", usagePlaceholder("/" + label + " [-s] <player> [reason]")));
+            return true;
+        }
+
+        if (!rankAllowsPermanent(sender, PunishmentType.BAN)) {
+            sender.sendMessage(locale.getMessage("errors.rank-limit"));
             return true;
         }
 

@@ -329,7 +329,15 @@ public final class GuiContext {
         CompletableFuture<PlayerProfile> result = new CompletableFuture<>();
         plugin.getSchedulerAdapter().runTaskForPlayer(uuid, (Player player) -> {
             try {
-                result.complete(player.getPlayerProfile().clone());
+                PlayerProfile profile;
+                try {
+                    profile = player.getPlayerProfile().clone();
+                } catch (Throwable ignored) {
+                    // PlayerProfile.clone() does not exist on 1.21.6 — fall
+                    // back to a fresh profile like the offline path does.
+                    profile = null;
+                }
+                result.complete(profile);
             } catch (Throwable throwable) {
                 result.completeExceptionally(throwable);
             }

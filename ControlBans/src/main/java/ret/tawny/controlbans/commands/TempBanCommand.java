@@ -2,6 +2,7 @@ package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
@@ -66,6 +67,10 @@ public class TempBanCommand extends CommandBase {
                 sender.sendMessage(locale.getMessage("errors.invalid-duration"));
                 return true;
             }
+            if (!withinRankLimit(sender, PunishmentType.TEMPBAN, duration)) {
+                sender.sendMessage(locale.getMessage("errors.rank-limit"));
+                return true;
+            }
 
             SenderSnapshot feedbackSender = snapshotSender(sender);
             punishmentService.tempBanPlayer(targetName, duration, reason, getSenderUuid(sender), sender.getName(), silent, false)
@@ -90,6 +95,10 @@ public class TempBanCommand extends CommandBase {
             duration = TimeUtil.parseDuration(durationStr);
         } catch (IllegalArgumentException e) {
             sender.sendMessage(locale.getMessage("errors.invalid-duration"));
+            return true;
+        }
+        if (!withinRankLimit(sender, PunishmentType.TEMPBAN, duration)) {
+            sender.sendMessage(locale.getMessage("errors.rank-limit"));
             return true;
         }
 

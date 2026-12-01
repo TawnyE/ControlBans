@@ -2,6 +2,7 @@ package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
@@ -66,6 +67,10 @@ public class TempMuteCommand extends CommandBase {
                 sender.sendMessage(locale.getMessage("errors.invalid-duration"));
                 return true;
             }
+            if (!withinRankLimit(sender, PunishmentType.TEMPMUTE, duration)) {
+                sender.sendMessage(locale.getMessage("errors.rank-limit"));
+                return true;
+            }
 
             SenderSnapshot feedbackSender = snapshotSender(sender);
             punishmentService.tempMutePlayer(targetName, duration, reason, getSenderUuid(sender), sender.getName(), silent)
@@ -89,6 +94,10 @@ public class TempMuteCommand extends CommandBase {
             duration = TimeUtil.parseDuration(durationStr);
         } catch (IllegalArgumentException e) {
             sender.sendMessage(locale.getMessage("errors.invalid-duration"));
+            return true;
+        }
+        if (!withinRankLimit(sender, PunishmentType.TEMPMUTE, duration)) {
+            sender.sendMessage(locale.getMessage("errors.rank-limit"));
             return true;
         }
 

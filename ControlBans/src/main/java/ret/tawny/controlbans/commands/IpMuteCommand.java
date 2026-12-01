@@ -2,6 +2,7 @@ package ret.tawny.controlbans.commands;
 
 import org.bukkit.command.CommandSender;
 import ret.tawny.controlbans.ControlBansPlugin;
+import ret.tawny.controlbans.model.PunishmentType;
 import ret.tawny.controlbans.util.TimeUtil;
 
 import java.util.List;
@@ -47,6 +48,15 @@ public class IpMuteCommand extends CommandBase {
                 sender.sendMessage(locale.getMessage("errors.invalid-duration"));
                 return true;
             }
+        }
+        if (duration == -1) {
+            if (!rankAllowsPermanent(sender, PunishmentType.IPMUTE)) {
+                sender.sendMessage(locale.getMessage("errors.rank-limit"));
+                return true;
+            }
+        } else if (!withinRankLimit(sender, PunishmentType.TEMPIPMUTE, duration)) {
+            sender.sendMessage(locale.getMessage("errors.rank-limit"));
+            return true;
         }
         if (duration != -1) {
             long max = plugin.getConfigManager().getMaxTempMuteDuration();

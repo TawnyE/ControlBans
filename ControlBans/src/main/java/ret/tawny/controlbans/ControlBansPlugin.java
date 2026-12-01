@@ -28,6 +28,7 @@ import ret.tawny.controlbans.storage.StorageInterface;
 import ret.tawny.controlbans.ui.DialogTheme;
 import ret.tawny.controlbans.ui.PunishUiManager;
 import ret.tawny.controlbans.util.SchedulerAdapter;
+import ret.tawny.controlbans.util.ServerVersion;
 import ret.tawny.controlbans.util.UpdateChecker;
 
 import java.io.IOException;
@@ -109,6 +110,15 @@ public class ControlBansPlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         instance = this;
+
+        // ControlBans 6.6 needs Paper 1.21.6 or newer. Refuse to load on
+        // anything older instead of failing at runtime on a newer API call.
+        if (!ServerVersion.get().atLeast(1, 21, 6)) {
+            getLogger().severe("ControlBans 6.6 requires Paper 1.21.6 or newer (running "
+                    + ServerVersion.get().getDisplay() + "). Disabling.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         saveDefaultConfig();
 

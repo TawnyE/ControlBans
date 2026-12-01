@@ -95,6 +95,11 @@ public class PunishCommand extends CommandBase {
                         });
                 return true;
             }
+
+            // The id matched neither an offence nor a preset — say so instead
+            // of silently opening the UI.
+            sender.sendMessage(locale.getMessage("errors.invalid-offence", idPlaceholder(id)));
+            return true;
         }
 
         if (player == null) {

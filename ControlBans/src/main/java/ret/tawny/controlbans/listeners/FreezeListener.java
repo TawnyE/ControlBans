@@ -195,6 +195,20 @@ public class FreezeListener implements Listener {
         ).thenRun(() -> {
             freezeManager.setFrozen(playerUuid, false);
         }).exceptionally(ex -> {
+            // A frozen player banned by someone else in the same moment is
+            // not a failure — the ban already happened, so just clear the
+            // freeze instead of warning about it.
+            Throwable cause = ex;
+            while ((cause instanceof java.util.concurrent.CompletionException
+                    || cause instanceof java.util.concurrent.ExecutionException) && cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            if (cause instanceof IllegalStateException
+                    && cause.getMessage() != null && cause.getMessage().contains("is already banned")) {
+                freezeManager.setFrozen(playerUuid, false);
+                plugin.getLogger().fine("Frozen player " + playerName + " was already banned on logout — freeze cleared.");
+                return null;
+            }
             // Keep the freeze when the ban could not be persisted. Clearing it
             // here would let a database outage become a logout-based escape.
             plugin.getLogger().warning("Failed to auto-ban frozen player " + playerName + " (" + playerUuid + "): " + ex.getMessage());

@@ -7,7 +7,7 @@
 # the plugin replaces the messages you did not edit and keeps the ones you
 # changed yourself (the kept keys are listed in the server log). Do not edit
 # the number by hand.
-locale-version: 5
+locale-version: 6
 
 prefix: "<gradient:#7FD8FF:#4FA8FF>ᴄᴏɴᴛʀᴏʟʙᴀɴꜱ</gradient> <#5E7A8C>❄"
 
@@ -30,6 +30,8 @@ errors:
   cannot-punish-self: "<#FF6B6B>✘ <#FF8E8E>You cannot punish yourself."
   cannot-punish-exempt: "<#FF6B6B>✘ <#FF8E8E>This player is exempt from punishments."
   already-banned: "<#FF6B6B>✘ <#FF8E8E>Player '<white><player><#FF8E8E>' is already banned."
+  rank-limit: "<#FF6B6B>✘ <#FF8E8E>This punishment exceeds your rank limit."
+  invalid-offence: "<#FF6B6B>✘ <#FF8E8E>Unknown offence '<white><id><#FF8E8E>'."
   already-muted: "<#FF6B6B>✘ <#FF8E8E>Player '<white><player><#FF8E8E>' is already muted."
   already-voice-muted: "<#FF6B6B>✘ <#FF8E8E>Player '<white><player><#FF8E8E>' is already voice muted."
   already-ip-banned: "<#FF6B6B>✘ <#FF8E8E>IP '<white><ip><#FF8E8E>' is already banned."
@@ -637,7 +639,7 @@ admin:
     instruction: "<#B0B0B0>Type 'yes' to confirm or 'no' to cancel."
     clearing: "<#5DADE2>⏳ Processing database clear..."
     success: "<#7FFF7F>✔ <#AAFFAA>Database cleared successfully."
-    error: "<#FF6B6B>✘ <#FF8E8E>Error clearing database."
+    error: "<#FF6B6B>✘ <#FF8E8E>Error clearing database: <white><error>"
     player-success: "<#7FFF7F>✔ <#AAFFAA>Player data cleared successfully."
     player-not-found: "<#FF6B6B>✘ <#FF8E8E>Player not found or error occurred."
     cancelled: "<#FF6B6B>✘ <#FF8E8E>Database clear cancelled."

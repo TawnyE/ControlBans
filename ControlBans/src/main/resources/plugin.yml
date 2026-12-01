@@ -15,182 +15,146 @@ commands:
   ban:
     description: Ban a player permanently
     usage: /ban [-s] <player> [reason]
-    permission: controlbans.ban
     aliases: [b, cbban]
   tempban:
     description: Temporarily ban a player
     usage: /tempban [-s] <player> <time> [reason]
-    permission: controlbans.tempban
     aliases: [tban, tb, cbtempban]
   unban:
     description: Unban a player or IP
     usage: /unban [-s] <player|ip>
-    permission: controlbans.unban
     aliases: [pardon, ub, cbunban]
   mute:
     description: Mute a player permanently
     usage: /mute [-s] <player> [reason]
-    permission: controlbans.mute
     aliases: [m, silence, cbmute]
   tempmute:
     description: Temporarily mute a player
     usage: /tempmute [-s] <player> <time> [reason]
-    permission: controlbans.tempmute
     aliases: [tmute, tm, cbtempmute]
   shadowmute:
     description: Secretly mute a player so only they see their messages.
     usage: /shadowmute <player> [reason]
-    permission: controlbans.shadowmute
     aliases: [smute, cbshadowmute]
   unmute:
     description: Unmute a player
     usage: /unmute [-s] <player>
-    permission: controlbans.unmute
     aliases: [um, cbunmute]
   warn:
     description: Warn a player
     usage: /warn [-s] <player> [reason]
-    permission: controlbans.warn
     aliases: [cbwarn]
   kick:
     description: Kick a player
     usage: /kick [-s] <player> [reason]
-    permission: controlbans.kick
     aliases: [k, cbkick]
   history:
     description: View player punishment history
     usage: /history <player>
-    permission: controlbans.history
     aliases: [h, punishments, cbhistory]
   check:
     description: Check if a player is banned/muted
     usage: /check <player>
-    permission: controlbans.check
     aliases: [c, pinfo, cbcheck]
   alts:
     description: View alternate accounts for a player
     usage: /alts <player>
-    permission: controlbans.alts
     aliases: [alt, cbalts]
   appeal:
     description: Submit an appeal for an active mute
     usage: /appeal <message>
-    permission: controlbans.appeal
     aliases: [cbappeal]
   appeals:
     description: Review submitted mute appeals
     usage: /appeals
-    permission: controlbans.appeal.review
     aliases: [cbappeals]
   controlbans:
     description: Main ControlBans command for admin tasks like imports and reloads
     usage: /controlbans <reload|import|export|database|rollback|gui|settings>
-    permission: controlbans.admin
     aliases: [cb]
   ipban:
     description: Ban all accounts associated with an IP address.
     usage: /ipban [-s] <player|ip> <time> [reason]
-    permission: controlbans.ban.ip
     aliases: [iban, tempipban, tipban, cbipban, cbtempipban]
   ipmute:
     description: Mute all accounts associated with an IP address.
     usage: /ipmute [-s] <player|ip> <time> [reason]
-    permission: controlbans.mute.ip
     aliases: [imute, tempipmute, tipmute, cbipmute, cbtempipmute]
   voicemute:
     description: Mute a player in voice chat.
     usage: /voicemute [-s] <player> [reason]
-    permission: controlbans.voicemute
     aliases: [vcmute, vcban, voiceban, vban, vmute, vm, cbvoicemute, cbvcmute]
   tempvoicemute:
     description: Temporarily mute a player in voice chat.
     usage: /tempvoicemute [-s] <player> <time> [reason]
-    permission: controlbans.tempvoicemute
     aliases: [tvoicemute, tempvcmute, tvcmute, tempvcban, tvcban, tempvoiceban, tvoiceban, tvban, tvmute, tvm, cbtempvoicemute, cbtempvcmute]
   voiceunmute:
     description: Unmute a player in voice chat.
     usage: /voiceunmute <player>
-    permission: controlbans.voiceunmute
     aliases: [unvoicemute, vcunmute, unvcmute, voiceunban, unvoiceban, vcunban, unvcban, vunban, vunmute, vum, cbvoiceunmute, cbvcunmute]
   freeze:
     description: Freeze a player for screenshare/inspection
     usage: /freeze <player>
-    permission: controlbans.freeze
     aliases: [ss, cbfreeze]
   chat:
     description: Manage chat settings (lock, slow, clear)
     usage: /chat <lock|slow|clear> [args]
-    permission: controlbans.chat
     aliases: [cchat, cbchat]
   punish:
     description: Open the punishment UI or apply an offence/preset directly
     usage: /punish <player> [offenceId|presetId] [notes]
-    permission: controlbans.punish
     aliases: [p, gui, cbpunish]
   unipban:
     description: Unban an IP address
     usage: /unipban <player|ip|#id>
-    permission: controlbans.unipban
     aliases: [uniban, pardonip, cbunipban, punipban]
   unipmute:
     description: Unmute an IP address
     usage: /unipmute <player|ip|#id>
-    permission: controlbans.unipmute
     aliases: [unimute, pardonipmute, cbunipmute, punipmute]
   report:
     description: Report a player for rule violations
     usage: /report <player> <reason>
-    permission: controlbans.report
     aliases: [cbreport]
   reports:
     description: View your reports or resolve them
     usage: /reports [resolve <id> <status>]
-    permission: controlbans.report
     aliases: [myreports, cbreports]
   banlist:
     description: View all active bans
     usage: /banlist [page]
-    permission: controlbans.banlist
     aliases: [bans, cbbanlist]
   mutelist:
     description: View all active mutes
     usage: /mutelist [page]
-    permission: controlbans.mutelist
     aliases: [mutes, cbmutelist]
   blame:
     description: View punishments issued by a staff member
     usage: /blame <staff> [page]
-    permission: controlbans.blame
     aliases: [cbblame]
   note:
     description: Add or view notes on players
     usage: /note <player> [add|remove] [text|index]
-    permission: controlbans.note
     aliases: [notes, cbnote]
   staff:
     description: View online staff members
     usage: /staff
-    permission: controlbans.staff
     aliases: [online, staffonline, cbstaff]
   scheduledpunishment:
     description: Create and manage scheduled punishments
     usage: /scheduledpunishment <create|list|cancel|clear|check> [args]
-    permission: controlbans.scheduled
     aliases: [sp, scheduled, cbscheduled]
   bulkpunishment:
     description: Punish multiple players at once, optionally on a schedule
     usage: /bulkpunishment <action> [--schedule <time>] [--silent] <players...> / [reason]
-    permission: controlbans.bulkpunish
     aliases: [bp, bulkp, cbbulk]
   banskin:
     description: Force a player's skin to the default skin
     usage: /banskin <player>
-    permission: controlbans.banskin
     aliases: [skinban, cbbanskin]
   unbanskin:
     description: Restore normal skin behavior for a player
     usage: /unbanskin <player>
-    permission: controlbans.unbanskin
     aliases: [unskinban, cbunbanskin]
 
 permissions:

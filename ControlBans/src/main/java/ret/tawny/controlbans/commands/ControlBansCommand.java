@@ -246,7 +246,10 @@ public class ControlBansCommand extends CommandBase {
                 if (clearAll) {
                     punishmentService.clearAllData().whenComplete((v, t) -> {
                         if (t != null) {
-                            sendToSender(feedbackSender, locale.getMessage("admin.database.error"));
+                            String cause = t.getCause() != null && t.getCause().getMessage() != null
+                                    ? t.getCause().getMessage() : t.getMessage();
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.error",
+                                    errorPlaceholder(cause != null ? cause : "Unknown error")));
                             plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to clear all punishment data", t);
                         } else {
                             sendToSender(feedbackSender, locale.getMessage("admin.database.success"));
@@ -255,7 +258,10 @@ public class ControlBansCommand extends CommandBase {
                 } else {
                     punishmentService.clearPlayerData(target).whenComplete((success, t) -> {
                         if (t != null) {
-                            sendToSender(feedbackSender, locale.getMessage("admin.database.error"));
+                            String cause = t.getCause() != null && t.getCause().getMessage() != null
+                                    ? t.getCause().getMessage() : t.getMessage();
+                            sendToSender(feedbackSender, locale.getMessage("admin.database.error",
+                                    errorPlaceholder(cause != null ? cause : "Unknown error")));
                             plugin.getLogger().log(java.util.logging.Level.SEVERE, "Failed to clear punishment data for " + target, t);
                         } else if (success) {
                             sendToSender(feedbackSender, locale.getMessage("admin.database.player-success", Placeholder.unparsed("player", target)));
